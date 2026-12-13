@@ -64,6 +64,7 @@ func main() {
 		Notifications: handler.NewNotificationsHandler(container.NotifService, container.AuditService),
 		Chat:          handler.NewChatHandler(container.ChatService, container.AuditService),
 		Admin:         handler.NewAdminHandler(container.AdminService, container.TrackerService, container.AuditService),
+		Accounts:      handler.NewAccountsHandler(container.AccountService, container.VerifService, container.AuditService),
 	}
 
 	router := httpTransport.NewRouter(cfg, handlers, container.AuditService)

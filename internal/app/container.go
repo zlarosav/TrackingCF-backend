@@ -11,6 +11,7 @@ import (
 	"github.com/zlarosav/trackingcf-backend/internal/external/codeforces"
 	"github.com/zlarosav/trackingcf-backend/internal/external/gemini"
 	"github.com/zlarosav/trackingcf-backend/internal/external/leetcode"
+	"github.com/zlarosav/trackingcf-backend/internal/external/vjudge"
 	"github.com/zlarosav/trackingcf-backend/internal/repository"
 	"github.com/zlarosav/trackingcf-backend/internal/service"
 )
@@ -29,6 +30,8 @@ type Container struct {
 	StreakService   *service.StreakService
 	ChatService     *service.ChatService
 	AdminService    *service.AdminService
+	AccountService  *service.AccountService
+	VerifService    *service.VerificationService
 }
 
 func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
@@ -46,15 +49,18 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 	chatRepo := repository.NewChatRepository(pool)
 	adminRepo := repository.NewAdminRepository(pool)
 	metaRepo := repository.NewMetadataRepository(pool)
+	accountRepo := repository.NewAccountRepository(pool)
+	verifRepo := repository.NewVerificationRepository(pool)
 
 	cfClient := codeforces.NewClient(cfg.CFAPIKey, cfg.CFAPISecret)
 	acClient := atcoder.NewClient()
 	lcClient := leetcode.NewClient()
 	ccClient := codechef.NewClient()
+	vjClient := vjudge.NewClient()
 	geminiClient := gemini.NewClient(cfg.GeminiAPIKey)
 
 	statsSvc := service.NewStatsService(statsRepo, cfg.Timezone)
-	userSvc := service.NewUserService(userRepo, statsRepo, metaRepo, cfg.Location, cfg.Timezone)
+	userSvc := service.NewUserService(userRepo, statsRepo, metaRepo, accountRepo, cfg.Location, cfg.Timezone)
 	subSvc := service.NewSubmissionService(userRepo, subRepo, statsRepo, metaRepo, cfg.Location, cfg.Timezone)
 	notifSvc := service.NewNotificationService(notifRepo, metaRepo)
 	auditSvc := service.NewAuditService(auditRepo)
@@ -63,6 +69,8 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 	streakSvc := service.NewStreakService(userRepo, cfClient, cfg.Location)
 	chatSvc := service.NewChatService(chatRepo, userRepo, statsSvc, geminiClient)
 	adminSvc := service.NewAdminService(adminRepo, userRepo, metaRepo, cfClient, trackerSvc, cfg.JWTSecret, cfg.Location)
+	accountSvc := service.NewAccountService(accountRepo, verifRepo, userRepo, adminSvc, cfg.JWTSecret)
+	verifSvc := service.NewVerificationService(accountRepo, verifRepo, cfClient, acClient, ccClient, lcClient, vjClient)
 
 	return &Container{
 		Config:         cfg,
@@ -78,6 +86,8 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 		StreakService:  streakSvc,
 		ChatService:    chatSvc,
 		AdminService:   adminSvc,
+		AccountService: accountSvc,
+		VerifService:   verifSvc,
 	}, nil
 }
 

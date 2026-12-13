@@ -83,36 +83,35 @@ func (s *StreakService) UpdateUserAvatars(ctx context.Context) error {
 		return nil
 	}
 
+	handles := make([]string, 0, len(users))
+	for _, u := range users {
+		handles = append(handles, u.Handle)
+	}
+	infoByHandle := s.cfClient.GetUsersInfoBatch(ctx, handles)
+
 	updatedCount := 0
 	for _, u := range users {
-		cfUser, err := s.cfClient.GetUserInfo(ctx, u.Handle)
-		if err != nil {
-			slog.Warn("Failed fetching avatar info", "handle", u.Handle, "error", err)
-		} else {
-			rawAvatar := cfUser.Avatar
-			if rawAvatar == "" {
-				rawAvatar = cfUser.TitlePhoto
-			}
-			newAvatar := codeforces.NormalizeAvatarURL(rawAvatar)
-			currentAvatar := ""
-			if u.AvatarURL != nil {
-				currentAvatar = *u.AvatarURL
-			}
-			if newAvatar != "" && newAvatar != currentAvatar {
-				if err := s.userRepo.UpdateAvatar(ctx, u.ID, newAvatar); err == nil {
-					updatedCount++
-				}
-			}
+		cfUser, ok := infoByHandle[strings.ToLower(u.Handle)]
+		if !ok {
+			continue
 		}
-
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
+		rawAvatar := cfUser.Avatar
+		if rawAvatar == "" {
+			rawAvatar = cfUser.TitlePhoto
+		}
+		newAvatar := codeforces.NormalizeAvatarURL(rawAvatar)
+		currentAvatar := ""
+		if u.AvatarURL != nil {
+			currentAvatar = *u.AvatarURL
+		}
+		if newAvatar != "" && newAvatar != currentAvatar {
+			if err := s.userRepo.UpdateAvatar(ctx, u.ID, newAvatar); err == nil {
+				updatedCount++
+			}
 		}
 	}
 
-	slog.Info("Avatar refresh completed", "updated", updatedCount)
+	slog.Info("Avatar refresh completed", "updated", updatedCount, "usersChecked", len(users))
 	return nil
 }
 

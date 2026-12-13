@@ -71,25 +71,25 @@ func Start(
 			slog.Error("01:00 AM ListUsers failed", "error", err)
 			return
 		}
-		successCount, errorCount := 0, 0
+		updatedCount, skippedCount, errorCount := 0, 0, 0
 		for _, u := range users {
-			history, hErr := trackerSvc.GetEnrichedRatingHistory(ctx, u.Handle)
+			if !u.Enabled {
+				continue
+			}
+			changed, hErr := trackerSvc.SyncRatingHistoryIfChanged(ctx, u.ID, u.Handle)
 			if hErr != nil {
 				slog.Error("Failed updating rating history", "handle", u.Handle, "error", hErr)
 				errorCount++
-			} else if saveErr := userSvc.SaveRatingHistory(ctx, u.ID, history); saveErr != nil {
-				slog.Error("Failed saving rating history", "handle", u.Handle, "error", saveErr)
-				errorCount++
+			} else if changed {
+				updatedCount++
 			} else {
-				successCount++
+				skippedCount++
 			}
-			select {
-			case <-ctx.Done():
+			if ctx.Err() != nil {
 				return
-			case <-time.After(500 * time.Millisecond):
 			}
 		}
-		slog.Info("01:00 AM rating history sync completed", "success", successCount, "errors", errorCount)
+		slog.Info("01:00 AM rating history sync completed", "updated", updatedCount, "unchanged", skippedCount, "errors", errorCount)
 	}); err != nil {
 		return nil, err
 	}

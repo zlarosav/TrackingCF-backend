@@ -59,6 +59,7 @@ func (s *AdminService) Login(ctx context.Context, username, password string) (st
 	}
 
 	claims := jwt.MapClaims{
+		"role":     "admin",
 		"id":       admin.ID,
 		"username": admin.Username,
 		"exp":      time.Now().Add(24 * time.Hour).Unix(),

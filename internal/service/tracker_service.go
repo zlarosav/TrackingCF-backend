@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/zlarosav/trackingcf-backend/internal/domain"
@@ -19,15 +21,16 @@ import (
 const cutoffTimestamp2024 int64 = 1704067200 // 2024-01-01 00:00:00 UTC
 
 type TrackerService struct {
-	userRepo       *repository.UserRepository
-	submissionRepo *repository.SubmissionRepository
-	contestRepo    *repository.ContestRepository
-	metaRepo       *repository.MetadataRepository
-	statsSvc       *StatsService
-	notifSvc       *NotificationService
-	cfClient       *codeforces.Client
-	acClient       *atcoder.Client
-	loc            *time.Location
+	userRepo           *repository.UserRepository
+	submissionRepo     *repository.SubmissionRepository
+	contestRepo        *repository.ContestRepository
+	metaRepo           *repository.MetadataRepository
+	statsSvc           *StatsService
+	notifSvc           *NotificationService
+	cfClient           *codeforces.Client
+	acClient           *atcoder.Client
+	loc                *time.Location
+	trackingInProgress atomic.Bool
 }
 
 func NewTrackerService(
@@ -91,6 +94,10 @@ func FormatCFSubmission(sub codeforces.CFSubmission) domain.SubmissionInput {
 }
 
 func (s *TrackerService) TrackUser(ctx context.Context, handle string) domain.TrackResult {
+	return s.trackUserInternal(codeforces.WithInteractivePriority(ctx), handle, nil)
+}
+
+func (s *TrackerService) trackUserInternal(ctx context.Context, handle string, prefetchedInfo *codeforces.CFUser) domain.TrackResult {
 	slog.Info("Tracking user", "handle", handle)
 
 	user, err := s.userRepo.FindByHandle(ctx, handle)
@@ -107,9 +114,16 @@ func (s *TrackerService) TrackUser(ctx context.Context, handle string) domain.Tr
 	currentRating := user.Rating
 	currentRank := user.Rank
 
-	// Update profile info from Codeforces without failing tracking on temporary CF errors
-	if cfInfo, infoErr := s.cfClient.GetUserInfo(ctx, handle); infoErr != nil {
-		slog.Warn("Could not update Codeforces profile", "handle", handle, "error", infoErr)
+	// Update profile info from Codeforces (using batched prefetch when available)
+	cfInfo := prefetchedInfo
+	var infoErr error
+	if cfInfo == nil {
+		cfInfo, infoErr = s.cfClient.GetUserInfo(ctx, handle)
+	}
+	if infoErr != nil || cfInfo == nil {
+		if infoErr != nil {
+			slog.Warn("Could not update Codeforces profile", "handle", handle, "error", infoErr)
+		}
 	} else {
 		rawAvatar := cfInfo.Avatar
 		if rawAvatar == "" {
@@ -238,32 +252,48 @@ func (s *TrackerService) TrackUser(ctx context.Context, handle string) domain.Tr
 }
 
 func (s *TrackerService) TrackAllUsers(ctx context.Context) ([]domain.TrackResult, error) {
-	users, err := s.userRepo.FindAllOrdered(ctx)
+	if !s.trackingInProgress.CompareAndSwap(false, true) {
+		slog.Warn("Tracking already in progress, skipping overlapping run")
+		return []domain.TrackResult{}, nil
+	}
+	defer s.trackingInProgress.Store(false)
+
+	users, err := s.userRepo.ListEnabledUsers(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if len(users) == 0 {
-		slog.Info("No users to track")
+		slog.Info("No enabled users to track")
 		return []domain.TrackResult{}, nil
 	}
 
-	slog.Info("Starting tracking run", "users", len(users))
+	slog.Info("Starting paced tracking run", "enabledUsers", len(users))
+
+	// Batch user.info: 100 users in 1 Codeforces API call instead of 100 calls.
+	handles := make([]string, 0, len(users))
+	for _, u := range users {
+		handles = append(handles, u.Handle)
+	}
+	infoByHandle := s.cfClient.GetUsersInfoBatch(ctx, handles)
+
 	results := make([]domain.TrackResult, 0, len(users))
 	totalNew := 0
 	errorCount := 0
 
 	for _, u := range users {
-		res := s.TrackUser(ctx, u.Handle)
+		if err := ctx.Err(); err != nil {
+			return results, err
+		}
+		var prefetched *codeforces.CFUser
+		if info, ok := infoByHandle[strings.ToLower(u.Handle)]; ok {
+			copyInfo := info
+			prefetched = &copyInfo
+		}
+		res := s.trackUserInternal(ctx, u.Handle, prefetched)
 		results = append(results, res)
 		totalNew += res.NewSubmissions
 		if res.Error != nil {
 			errorCount++
-		}
-
-		select {
-		case <-ctx.Done():
-			return results, ctx.Err()
-		case <-time.After(500 * time.Millisecond):
 		}
 	}
 
@@ -272,8 +302,36 @@ func (s *TrackerService) TrackAllUsers(ctx context.Context) ([]domain.TrackResul
 		slog.Warn("Could not update last_tracker_run", "error", err)
 	}
 
-	slog.Info("Tracking completed", "newSubmissions", totalNew, "errors", errorCount)
+	slog.Info("Tracking completed", "users", len(users), "newSubmissions", totalNew, "errors", errorCount)
 	return results, nil
+}
+
+// SyncRatingHistoryIfChanged checks lightweight user.rating first and only fetches
+// heavy user.status(5000) + contest.standings when a user has new rated contests.
+func (s *TrackerService) SyncRatingHistoryIfChanged(ctx context.Context, userID int, handle string) (bool, error) {
+	ratingHistory, err := s.cfClient.GetUserRatingHistory(ctx, handle)
+	if err != nil {
+		return false, err
+	}
+
+	cachedRaw, found, err := s.userRepo.FindRatingHistory(ctx, handle)
+	if err == nil && found && len(cachedRaw) > 0 {
+		var cached []EnrichedRatingEvent
+		if json.Unmarshal(cachedRaw, &cached) == nil && len(cached) == len(ratingHistory) {
+			if len(cached) == 0 || cached[len(cached)-1].ContestID == ratingHistory[len(ratingHistory)-1].ContestID {
+				return false, nil
+			}
+		}
+	}
+
+	richHistory, err := s.GetEnrichedRatingHistory(ctx, handle)
+	if err != nil {
+		return false, err
+	}
+	if err := s.userRepo.UpdateRatingHistory(ctx, userID, richHistory); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 type BackfillResult struct {

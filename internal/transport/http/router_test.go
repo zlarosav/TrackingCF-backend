@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/zlarosav/trackingcf-backend/internal/config"
 	"github.com/zlarosav/trackingcf-backend/internal/transport/http/handler"
 )
@@ -25,6 +27,7 @@ func newTestRouter() http.Handler {
 		Notifications: handler.NewNotificationsHandler(nil, nil),
 		Chat:          handler.NewChatHandler(nil, nil),
 		Admin:         handler.NewAdminHandler(nil, nil, nil),
+		Accounts:      handler.NewAccountsHandler(nil, nil, nil),
 	}
 	return NewRouter(cfg, handlers, nil)
 }
@@ -88,5 +91,37 @@ func TestRouterBuildHealthAuthAndCORS(t *testing.T) {
 	r.ServeHTTP(wBadCORS, reqBadCORS)
 	if wBadCORS.Code != http.StatusForbidden {
 		t.Fatalf("disallowed CORS status = %d, want 403", wBadCORS.Code)
+	}
+
+	// 7. User JWT must be rejected on /api/admin/* with 403 Forbidden
+	userTok, _ := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"role":       "user",
+		"account_id": 42,
+		"username":   "alice",
+		"exp":        time.Now().Add(time.Hour).Unix(),
+	}).SignedString([]byte("unit_test_secret"))
+
+	reqUserOnAdmin := httptest.NewRequest(http.MethodGet, "/api/admin/users", nil)
+	reqUserOnAdmin.Header.Set("Authorization", "Bearer "+userTok)
+	wUserOnAdmin := httptest.NewRecorder()
+	r.ServeHTTP(wUserOnAdmin, reqUserOnAdmin)
+	if wUserOnAdmin.Code != http.StatusForbidden {
+		t.Fatalf("user token on /api/admin/users status = %d, want 403", wUserOnAdmin.Code)
+	}
+
+	// 8. Admin JWT must be rejected on /api/account/* with 403 Forbidden
+	adminTok, _ := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"role":     "admin",
+		"id":       1,
+		"username": "admin",
+		"exp":      time.Now().Add(time.Hour).Unix(),
+	}).SignedString([]byte("unit_test_secret"))
+
+	reqAdminOnAccount := httptest.NewRequest(http.MethodGet, "/api/account/me", nil)
+	reqAdminOnAccount.Header.Set("Authorization", "Bearer "+adminTok)
+	wAdminOnAccount := httptest.NewRecorder()
+	r.ServeHTTP(wAdminOnAccount, reqAdminOnAccount)
+	if wAdminOnAccount.Code != http.StatusForbidden {
+		t.Fatalf("admin token on /api/account/me status = %d, want 403", wAdminOnAccount.Code)
 	}
 }

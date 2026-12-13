@@ -41,6 +41,7 @@ type Client struct {
 	apiSecret  string
 	baseURL    string
 	httpClient *http.Client
+	limiter    *PriorityLimiter
 }
 
 func NewClient(apiKey, apiSecret string) *Client {
@@ -51,6 +52,7 @@ func NewClient(apiKey, apiSecret string) *Client {
 		httpClient: &http.Client{
 			Timeout: 15 * time.Second,
 		},
+		limiter: NewPriorityLimiter(2100 * time.Millisecond),
 	}
 }
 
@@ -162,6 +164,9 @@ func (c *Client) call(ctx context.Context, methodName string, params map[string]
 
 	const maxRetries = 3
 	for attempt := 1; attempt <= maxRetries; attempt++ {
+		if err := c.limiter.Acquire(ctx); err != nil {
+			return nil, err
+		}
 		reqURL := BuildSignedURL(c.baseURL, methodName, params, c.apiKey, c.apiSecret, anonymous, time.Now().Unix(), randomSixDigits())
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 		if err != nil {
@@ -251,6 +256,43 @@ func (c *Client) GetUserInfo(ctx context.Context, handle string) (*CFUser, error
 		return nil, &APIError{StatusCode: http.StatusNotFound, Message: "User not found"}
 	}
 	return &users[0], nil
+}
+
+// GetUsersInfoBatch fetches up to 100 handles per Codeforces API request using semicolon-delimited handles.
+// Keys in the returned map are lowercase handles for case-insensitive lookup.
+func (c *Client) GetUsersInfoBatch(ctx context.Context, handles []string) map[string]CFUser {
+	result := make(map[string]CFUser, len(handles))
+	if len(handles) == 0 {
+		return result
+	}
+
+	const batchSize = 100
+	for start := 0; start < len(handles); start += batchSize {
+		end := start + batchSize
+		if end > len(handles) {
+			end = len(handles)
+		}
+		chunk := handles[start:end]
+		raw, err := c.call(ctx, "user.info", map[string]string{"handles": strings.Join(chunk, ";")}, false)
+		if err != nil {
+			slog.Warn("Batch user.info failed, falling back to individual lookups for chunk", "chunkSize", len(chunk), "error", err)
+			for _, h := range chunk {
+				if u, uErr := c.GetUserInfo(ctx, h); uErr == nil && u != nil {
+					result[strings.ToLower(u.Handle)] = *u
+					result[strings.ToLower(h)] = *u
+				}
+			}
+			continue
+		}
+		var users []CFUser
+		if err := json.Unmarshal(raw, &users); err != nil {
+			continue
+		}
+		for _, u := range users {
+			result[strings.ToLower(u.Handle)] = u
+		}
+	}
+	return result
 }
 
 func (c *Client) GetUserSubmissions(ctx context.Context, handle string, count int) ([]CFSubmission, error) {

@@ -26,22 +26,27 @@ type User struct {
 	RatingHistory      json.RawMessage `json:"rating_history"`
 	Enabled            bool            `json:"enabled"`
 	IsHidden           bool            `json:"is_hidden"`
-	CreatedAt          time.Time       `json:"created_at"`
-	LastUpdated        time.Time       `json:"last_updated"`
-	StreakActive       bool            `json:"streak_active"`
+	CreatedAt          time.Time             `json:"created_at"`
+	LastUpdated        time.Time             `json:"last_updated"`
+	StreakActive       bool                  `json:"streak_active"`
+	CFVerified         bool                  `json:"cf_verified"`
+	AccountProfile     *PublicAccountProfile `json:"account_profile,omitempty"`
+	PublicHandles      []AccountHandle       `json:"public_handles,omitempty"`
 }
 
 type LeaderboardUser struct {
-	ID               int       `json:"id"`
-	Handle           string    `json:"handle"`
-	AvatarURL        *string   `json:"avatar_url"`
-	Rating           *int      `json:"rating"`
-	Rank             *string   `json:"rank"`
-	LastUpdated      time.Time `json:"last_updated"`
-	CurrentStreak    int       `json:"current_streak"`
-	LastStreakDate   *string   `json:"last_streak_date"`
-	StreakActive     bool      `json:"streak_active"`
-	TotalSubmissions int       `json:"total_submissions"`
+	ID               int             `json:"id"`
+	Handle           string          `json:"handle"`
+	AvatarURL        *string         `json:"avatar_url"`
+	Rating           *int            `json:"rating"`
+	Rank             *string         `json:"rank"`
+	LastUpdated      time.Time       `json:"last_updated"`
+	CurrentStreak    int             `json:"current_streak"`
+	LastStreakDate   *string         `json:"last_streak_date"`
+	StreakActive     bool            `json:"streak_active"`
+	CFVerified       bool            `json:"cf_verified"`
+	VerifiedHandles  map[string]bool `json:"verified_handles,omitempty"`
+	TotalSubmissions int             `json:"total_submissions"`
 	CountNoRating    int       `json:"count_no_rating"`
 	Count800_900     int       `json:"count_800_900"`
 	Count1000        int       `json:"count_1000"`

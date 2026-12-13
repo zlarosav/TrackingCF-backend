@@ -10,26 +10,29 @@ import (
 )
 
 type UserService struct {
-	userRepo  *repository.UserRepository
-	statsRepo *repository.StatsRepository
-	metaRepo  *repository.MetadataRepository
-	loc       *time.Location
-	tz        string
+	userRepo    *repository.UserRepository
+	statsRepo   *repository.StatsRepository
+	metaRepo    *repository.MetadataRepository
+	accountRepo *repository.AccountRepository
+	loc         *time.Location
+	tz          string
 }
 
 func NewUserService(
 	userRepo *repository.UserRepository,
 	statsRepo *repository.StatsRepository,
 	metaRepo *repository.MetadataRepository,
+	accountRepo *repository.AccountRepository,
 	loc *time.Location,
 	tz string,
 ) *UserService {
 	return &UserService{
-		userRepo:  userRepo,
-		statsRepo: statsRepo,
-		metaRepo:  metaRepo,
-		loc:       loc,
-		tz:        tz,
+		userRepo:    userRepo,
+		statsRepo:   statsRepo,
+		metaRepo:    metaRepo,
+		accountRepo: accountRepo,
+		loc:         loc,
+		tz:          tz,
 	}
 }
 
@@ -44,8 +47,16 @@ func (s *UserService) GetLeaderboard(ctx context.Context, period string) ([]doma
 	if err != nil {
 		return nil, "", err
 	}
+	var verifiedByUser map[int]map[string]bool
+	if s.accountRepo != nil {
+		verifiedByUser, _ = s.accountRepo.GetVerifiedHandlesByTrackedUser(ctx)
+	}
 	for i := range users {
 		users[i].StreakActive = IsStreakActive(users[i].LastStreakDate, users[i].CurrentStreak, now, s.loc)
+		if vMap, ok := verifiedByUser[users[i].ID]; ok {
+			users[i].CFVerified = vMap["CODEFORCES"]
+			users[i].VerifiedHandles = vMap
+		}
 	}
 
 	lastTrackerRun := "Nunca"
@@ -73,6 +84,18 @@ func (s *UserService) GetUserByHandle(ctx context.Context, handle string) (*doma
 		return nil, domain.ErrNotFound("USER_UNAVAILABLE", "Usuario no disponible")
 	}
 	u.StreakActive = IsStreakActive(u.LastStreakDate, u.CurrentStreak, time.Now(), s.loc)
+	if s.accountRepo != nil {
+		if pub, pErr := s.accountRepo.FindPublicProfileByTrackedUserID(ctx, u.ID); pErr == nil && pub != nil {
+			u.AccountProfile = pub
+			u.PublicHandles = pub.Handles
+			for _, h := range pub.Handles {
+				if h.Platform == "CODEFORCES" && h.IsVerified {
+					u.CFVerified = true
+					break
+				}
+			}
+		}
+	}
 	return u, nil
 }
 

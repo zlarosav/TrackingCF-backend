@@ -1,10 +1,13 @@
 package codeforces
 
 import (
+	"context"
 	"crypto/sha512"
 	"encoding/hex"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestBuildSignedURL_SortedAndHashed(t *testing.T) {
@@ -65,5 +68,63 @@ func TestNormalizeAvatarURL(t *testing.T) {
 		if got := NormalizeAvatarURL(tc.in); got != tc.want {
 			t.Errorf("NormalizeAvatarURL(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestPriorityLimiter_SpacingAndPriority(t *testing.T) {
+	limiter := NewPriorityLimiter(40 * time.Millisecond)
+	defer limiter.Close()
+
+	ctx := context.Background()
+	t0 := time.Now()
+	if err := limiter.Acquire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := limiter.Acquire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(t0); elapsed < 35*time.Millisecond {
+		t.Fatalf("expected spacing >= 35ms, got %v", elapsed)
+	}
+
+	// Queue two low-priority requests and one high-priority request; high must run ahead of at least the second low.
+	var mu sync.Mutex
+	order := make([]string, 0, 3)
+	var wg sync.WaitGroup
+
+	// Consume a token so next callers wait
+	_ = limiter.Acquire(ctx)
+
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		_ = limiter.Acquire(ctx)
+		mu.Lock()
+		order = append(order, "low1")
+		mu.Unlock()
+	}()
+	time.Sleep(5 * time.Millisecond)
+	go func() {
+		defer wg.Done()
+		_ = limiter.Acquire(ctx)
+		mu.Lock()
+		order = append(order, "low2")
+		mu.Unlock()
+	}()
+	time.Sleep(5 * time.Millisecond)
+	go func() {
+		defer wg.Done()
+		_ = limiter.Acquire(WithInteractivePriority(ctx))
+		mu.Lock()
+		order = append(order, "high")
+		mu.Unlock()
+	}()
+
+	wg.Wait()
+	if len(order) != 3 {
+		t.Fatalf("expected 3 completions, got %v", order)
+	}
+	if order[2] == "high" {
+		t.Fatalf("expected high-priority request to jump ahead of queued low-priority requests, got order=%v", order)
 	}
 }

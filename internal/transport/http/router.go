@@ -18,6 +18,7 @@ type Handlers struct {
 	Notifications *handler.NotificationsHandler
 	Chat          *handler.ChatHandler
 	Admin         *handler.AdminHandler
+	Accounts      *handler.AccountsHandler
 }
 
 func NewRouter(cfg *config.Config, h Handlers, auditSvc *service.AuditService) *gin.Engine {
@@ -38,6 +39,7 @@ func NewRouter(cfg *config.Config, h Handlers, auditSvc *service.AuditService) *
 	r.Use(middleware.RequestLogger())
 
 	authMW := middleware.AuthMiddleware(cfg.JWTSecret)
+	userAuthMW := middleware.UserAuthMiddleware(cfg.JWTSecret)
 	auditMW := middleware.AuditMiddleware(auditSvc)
 
 	api := r.Group("/api")
@@ -63,6 +65,25 @@ func NewRouter(cfg *config.Config, h Handlers, auditSvc *service.AuditService) *
 	adminProtected.GET("/audit-summary", h.Admin.GetAuditSummary)
 	adminProtected.GET("/audit-logs", h.Admin.GetAuditLogs)
 	adminProtected.POST("/backfill", h.Admin.Backfill)
+	adminProtected.GET("/accounts", h.Accounts.AdminListAccounts)
+	adminProtected.POST("/accounts/:id/approve-tracking", h.Accounts.AdminApproveTracking)
+	adminProtected.POST("/accounts/:id/reject-tracking", h.Accounts.AdminRejectTracking)
+
+	// User account authentication (public)
+	authGroup := api.Group("/auth")
+	authGroup.POST("/register", h.Accounts.Register)
+	authGroup.POST("/login", h.Accounts.Login)
+
+	// User account self-service & handle verification (protected by user JWT)
+	accountGroup := api.Group("/account")
+	accountGroup.Use(userAuthMW)
+	accountGroup.GET("/me", h.Accounts.GetMe)
+	accountGroup.PUT("/profile", h.Accounts.UpdateProfile)
+	accountGroup.PUT("/handles/:platform", h.Accounts.UpsertHandle)
+	accountGroup.DELETE("/handles/:platform", h.Accounts.DeleteHandle)
+	accountGroup.GET("/handles/:platform/verify/active", h.Accounts.GetActiveVerification)
+	accountGroup.POST("/handles/:platform/verify/start", h.Accounts.StartVerification)
+	accountGroup.POST("/handles/:platform/verify/check", h.Accounts.CheckVerification)
 
 	// Audited public / semi-protected routes
 	audited := api.Group("")
@@ -70,6 +91,7 @@ func NewRouter(cfg *config.Config, h Handlers, auditSvc *service.AuditService) *
 
 	audited.GET("/health", h.Health.Health)
 	audited.GET("/meta", h.Health.Meta)
+	audited.GET("/profiles/:username", h.Accounts.GetPublicProfile)
 
 	users := audited.Group("/users")
 	users.GET("", h.Users.List)
