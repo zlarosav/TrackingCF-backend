@@ -11,7 +11,6 @@ import (
 	"github.com/zlarosav/trackingcf-backend/internal/external/codeforces"
 	"github.com/zlarosav/trackingcf-backend/internal/external/gemini"
 	"github.com/zlarosav/trackingcf-backend/internal/external/leetcode"
-	"github.com/zlarosav/trackingcf-backend/internal/external/vjudge"
 	"github.com/zlarosav/trackingcf-backend/internal/repository"
 	"github.com/zlarosav/trackingcf-backend/internal/service"
 )
@@ -56,7 +55,6 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 	acClient := atcoder.NewClient()
 	lcClient := leetcode.NewClient()
 	ccClient := codechef.NewClient()
-	vjClient := vjudge.NewClient()
 	geminiClient := gemini.NewClient(cfg.GeminiAPIKey)
 
 	statsSvc := service.NewStatsService(statsRepo, cfg.Timezone)
@@ -70,7 +68,7 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 	chatSvc := service.NewChatService(chatRepo, userRepo, statsSvc, geminiClient)
 	adminSvc := service.NewAdminService(adminRepo, userRepo, metaRepo, cfClient, trackerSvc, cfg.JWTSecret, cfg.Location)
 	accountSvc := service.NewAccountService(accountRepo, verifRepo, userRepo, adminSvc, cfg.JWTSecret)
-	verifSvc := service.NewVerificationService(accountRepo, verifRepo, cfClient, acClient, ccClient, lcClient, vjClient)
+	verifSvc := service.NewVerificationService(accountRepo, verifRepo, cfClient, acClient, ccClient, lcClient)
 
 	return &Container{
 		Config:         cfg,

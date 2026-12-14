@@ -12,10 +12,10 @@ type PlatformDescriptor struct {
 
 var SupportedPlatforms = []PlatformDescriptor{
 	{Platform: "CODEFORCES", Label: "Codeforces", Verifiable: true, VerificationMode: "any_submission", ProfileURLPrefix: "https://codeforces.com/profile/"},
-	{Platform: "ATCODER", Label: "AtCoder", Verifiable: true, VerificationMode: "any_submission", ProfileURLPrefix: "https://atcoder.jp/users/"},
+	{Platform: "ATCODER", Label: "AtCoder", Verifiable: true, VerificationMode: "profile_token", ProfileURLPrefix: "https://atcoder.jp/users/"},
 	{Platform: "CODECHEF", Label: "CodeChef", Verifiable: true, VerificationMode: "any_submission", ProfileURLPrefix: "https://www.codechef.com/users/"},
-	{Platform: "VJUDGE", Label: "VJudge", Verifiable: true, VerificationMode: "any_submission", ProfileURLPrefix: "https://vjudge.net/user/"},
-	{Platform: "LEETCODE", Label: "LeetCode", Verifiable: true, VerificationMode: "accepted_only", ProfileURLPrefix: "https://leetcode.com/u/"},
+	{Platform: "LEETCODE", Label: "LeetCode", Verifiable: true, VerificationMode: "profile_token", ProfileURLPrefix: "https://leetcode.com/u/"},
+	{Platform: "VJUDGE", Label: "VJudge", Verifiable: false, VerificationMode: "none", ProfileURLPrefix: "https://vjudge.net/user/"},
 	{Platform: "USACO", Label: "USACO", Verifiable: false, VerificationMode: "none", ProfileURLPrefix: ""},
 	{Platform: "BLITZCODING", Label: "Blitzcoding", Verifiable: false, VerificationMode: "none", ProfileURLPrefix: "https://blitzcoding.com/"},
 	{Platform: "KATTIS", Label: "Kattis", Verifiable: false, VerificationMode: "none", ProfileURLPrefix: "https://open.kattis.com/users/"},
@@ -78,17 +78,18 @@ type VerificationProblem struct {
 }
 
 type VerificationChallenge struct {
-	ID            int                 `json:"id"`
-	AccountID     int                 `json:"account_id,omitempty"`
-	Platform      string              `json:"platform"`
-	Handle        string              `json:"handle"`
-	ProblemID     int                 `json:"problem_id"`
-	Status        string              `json:"status"`
-	StartedAt     time.Time           `json:"started_at"`
-	ExpiresAt     time.Time           `json:"expires_at"`
-	LastCheckedAt *time.Time          `json:"last_checked_at"`
-	VerifiedAt    *time.Time          `json:"verified_at"`
-	Problem       VerificationProblem `json:"problem"`
+	ID                int                  `json:"id"`
+	AccountID         int                  `json:"account_id,omitempty"`
+	Platform          string               `json:"platform"`
+	Handle            string               `json:"handle"`
+	ProblemID         *int                 `json:"problem_id,omitempty"`
+	VerificationToken *string              `json:"verification_token,omitempty"`
+	Status            string               `json:"status"`
+	StartedAt         time.Time            `json:"started_at"`
+	ExpiresAt         time.Time            `json:"expires_at"`
+	LastCheckedAt     *time.Time           `json:"last_checked_at"`
+	VerifiedAt        *time.Time           `json:"verified_at"`
+	Problem           *VerificationProblem `json:"problem,omitempty"`
 }
 
 type AccountMeResponse struct {

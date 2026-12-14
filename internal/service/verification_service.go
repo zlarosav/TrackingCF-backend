@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
+	"math/big"
 	"strings"
 	"time"
 
@@ -11,11 +13,13 @@ import (
 	"github.com/zlarosav/trackingcf-backend/internal/external/codechef"
 	"github.com/zlarosav/trackingcf-backend/internal/external/codeforces"
 	"github.com/zlarosav/trackingcf-backend/internal/external/leetcode"
-	"github.com/zlarosav/trackingcf-backend/internal/external/vjudge"
 	"github.com/zlarosav/trackingcf-backend/internal/repository"
 )
 
-const verificationCheckCooldown = 10 * time.Second
+const (
+	verificationCheckCooldown = 10 * time.Second
+	tokenAlphabet             = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+)
 
 type VerificationService struct {
 	accountRepo *repository.AccountRepository
@@ -24,7 +28,6 @@ type VerificationService struct {
 	acClient    *atcoder.Client
 	ccClient    *codechef.Client
 	lcClient    *leetcode.Client
-	vjClient    *vjudge.Client
 }
 
 func NewVerificationService(
@@ -34,7 +37,6 @@ func NewVerificationService(
 	acClient *atcoder.Client,
 	ccClient *codechef.Client,
 	lcClient *leetcode.Client,
-	vjClient *vjudge.Client,
 ) *VerificationService {
 	return &VerificationService{
 		accountRepo: accountRepo,
@@ -43,8 +45,21 @@ func NewVerificationService(
 		acClient:    acClient,
 		ccClient:    ccClient,
 		lcClient:    lcClient,
-		vjClient:    vjClient,
 	}
+}
+
+func generateProfileToken() (string, error) {
+	const length = 6
+	buf := make([]byte, length)
+	max := big.NewInt(int64(len(tokenAlphabet)))
+	for i := 0; i < length; i++ {
+		n, err := rand.Int(rand.Reader, max)
+		if err != nil {
+			return "", err
+		}
+		buf[i] = tokenAlphabet[n.Int64()]
+	}
+	return "TCF-" + string(buf), nil
 }
 
 func (s *VerificationService) StartChallenge(ctx context.Context, accountID int, rawPlatform string) (*domain.VerificationChallenge, error) {
@@ -54,7 +69,7 @@ func (s *VerificationService) StartChallenge(ctx context.Context, accountID int,
 		return nil, domain.ErrBadRequest("INVALID_PLATFORM", "Plataforma no soportada")
 	}
 	if !desc.Verifiable {
-		return nil, domain.ErrBadRequest("NOT_VERIFIABLE", fmt.Sprintf("%s no soporta verificación automática por envío", desc.Label))
+		return nil, domain.ErrBadRequest("NOT_VERIFIABLE", fmt.Sprintf("%s no soporta verificación automática", desc.Label))
 	}
 
 	h, err := s.accountRepo.GetHandle(ctx, accountID, platform)
@@ -80,6 +95,16 @@ func (s *VerificationService) StartChallenge(ctx context.Context, accountID int,
 		return nil, err
 	}
 
+	expiresAt := time.Now().UTC().Add(15 * time.Minute)
+
+	if desc.VerificationMode == "profile_token" {
+		token, err := generateProfileToken()
+		if err != nil {
+			return nil, domain.ErrInternal("Error generando código de verificación", err)
+		}
+		return s.verifRepo.CreateTokenChallenge(ctx, accountID, platform, h.Handle, token, expiresAt)
+	}
+
 	problem, err := s.verifRepo.PickRandomUnusedProblem(ctx, accountID, platform)
 	if err != nil {
 		return nil, err
@@ -87,12 +112,6 @@ func (s *VerificationService) StartChallenge(ctx context.Context, accountID int,
 	if problem == nil {
 		return nil, domain.ErrBadRequest("NO_PROBLEMS_LEFT", fmt.Sprintf("Ya agotaste todos los problemas de verificación disponibles para %s", desc.Label))
 	}
-
-	window := 15 * time.Minute
-	if platform == "ATCODER" {
-		window = 20 * time.Minute
-	}
-	expiresAt := time.Now().UTC().Add(window)
 
 	return s.verifRepo.CreateChallenge(ctx, accountID, platform, h.Handle, *problem, expiresAt)
 }
@@ -128,7 +147,7 @@ func (s *VerificationService) CheckChallenge(ctx context.Context, accountID int,
 	}
 	if time.Now().After(ch.ExpiresAt) {
 		_ = s.verifRepo.MarkExpired(ctx, ch.ID)
-		return nil, domain.ErrBadRequest("CHALLENGE_EXPIRED", "El tiempo del reto expiró. Genera un nuevo problema para intentar de nuevo.")
+		return nil, domain.ErrBadRequest("CHALLENGE_EXPIRED", "El tiempo del reto expiró. Genera uno nuevo para intentar de nuevo.")
 	}
 
 	if ch.LastCheckedAt != nil {
@@ -149,15 +168,31 @@ func (s *VerificationService) CheckChallenge(ctx context.Context, accountID int,
 
 	switch platform {
 	case "CODEFORCES":
+		if ch.Problem == nil {
+			return nil, domain.ErrBadRequest("INVALID_CHALLENGE", "Reto de verificación inválido. Inicia uno nuevo.")
+		}
 		matched, verdict, vErr = s.cfClient.VerifySubmission(ctx, ch.Handle, ch.Problem.ContestID, ch.Problem.ProblemCode, ch.StartedAt)
-	case "ATCODER":
-		matched, verdict, vErr = s.acClient.VerifySubmission(ctx, ch.Handle, ch.Problem.ProblemCode, ch.StartedAt)
 	case "CODECHEF":
+		if ch.Problem == nil {
+			return nil, domain.ErrBadRequest("INVALID_CHALLENGE", "Reto de verificación inválido. Inicia uno nuevo.")
+		}
 		matched, verdict, vErr = s.ccClient.VerifySubmission(ctx, ch.Handle, ch.Problem.ProblemCode, ch.StartedAt)
-	case "VJUDGE":
-		matched, verdict, vErr = s.vjClient.VerifySubmission(ctx, ch.Handle, ch.Problem.ContestID, ch.Problem.ProblemCode, ch.StartedAt)
+	case "ATCODER":
+		if ch.VerificationToken == nil || *ch.VerificationToken == "" {
+			return nil, domain.ErrBadRequest("INVALID_CHALLENGE", "Reto de verificación inválido. Inicia uno nuevo.")
+		}
+		matched, vErr = s.acClient.VerifyProfileToken(ctx, ch.Handle, *ch.VerificationToken)
+		if matched {
+			verdict = "PROFILE_TOKEN"
+		}
 	case "LEETCODE":
-		matched, verdict, vErr = s.lcClient.VerifyAcceptedSubmission(ctx, ch.Handle, ch.Problem.ProblemCode, ch.StartedAt)
+		if ch.VerificationToken == nil || *ch.VerificationToken == "" {
+			return nil, domain.ErrBadRequest("INVALID_CHALLENGE", "Reto de verificación inválido. Inicia uno nuevo.")
+		}
+		matched, vErr = s.lcClient.VerifyProfileToken(ctx, ch.Handle, *ch.VerificationToken)
+		if matched {
+			verdict = "PROFILE_TOKEN"
+		}
 	default:
 		return nil, domain.ErrBadRequest("NOT_VERIFIABLE", "Plataforma no soportada para verificación")
 	}
@@ -169,9 +204,9 @@ func (s *VerificationService) CheckChallenge(ctx context.Context, accountID int,
 	if !matched {
 		hint := "Aún no detectamos tu envío para ese problema. Asegúrate de enviarlo con el handle exacto e intenta de nuevo en unos segundos."
 		if platform == "ATCODER" {
-			hint = "Aún no aparece tu envío en la API pública de AtCoder (puede tardar 1–2 minutos en reflejarse). Intenta de nuevo en breve."
+			hint = "No encontramos el código en el campo Affiliation de tu perfil público de AtCoder. Verifica que guardaste los cambios en atcoder.jp/settings e intenta de nuevo."
 		} else if platform == "LEETCODE" {
-			hint = "Aún no detectamos un envío Accepted para ese problema en tu perfil público de LeetCode."
+			hint = "No encontramos el código en tu perfil público de LeetCode (Summary / About Me o Name). Verifica que guardaste los cambios en leetcode.com/profile e intenta de nuevo."
 		}
 		return &CheckVerificationResult{
 			Verified: false,
