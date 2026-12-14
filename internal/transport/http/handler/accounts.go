@@ -125,6 +125,9 @@ type updateProfileRequest struct {
 	Career         *string `json:"career"`
 	AdmissionYear  *int    `json:"admission_year"`
 	GraduationYear *int    `json:"graduation_year"`
+	ShowPersonal   *bool   `json:"show_personal"`
+	ShowAcademic   *bool   `json:"show_academic"`
+	ShowHandles    *bool   `json:"show_handles"`
 }
 
 func (h *AccountsHandler) UpdateProfile(c *gin.Context) {
@@ -135,6 +138,19 @@ func (h *AccountsHandler) UpdateProfile(c *gin.Context) {
 		return
 	}
 
+	showPersonal := true
+	if req.ShowPersonal != nil {
+		showPersonal = *req.ShowPersonal
+	}
+	showAcademic := true
+	if req.ShowAcademic != nil {
+		showAcademic = *req.ShowAcademic
+	}
+	showHandles := true
+	if req.ShowHandles != nil {
+		showHandles = *req.ShowHandles
+	}
+
 	profile, err := h.accountSvc.UpdateProfile(c.Request.Context(), accountID, domain.AccountProfile{
 		FirstName:      req.FirstName,
 		LastName:       req.LastName,
@@ -143,6 +159,9 @@ func (h *AccountsHandler) UpdateProfile(c *gin.Context) {
 		Career:         req.Career,
 		AdmissionYear:  req.AdmissionYear,
 		GraduationYear: req.GraduationYear,
+		ShowPersonal:   showPersonal,
+		ShowAcademic:   showAcademic,
+		ShowHandles:    showHandles,
 	})
 	if err != nil {
 		respondError(c, err, "Error al actualizar perfil")

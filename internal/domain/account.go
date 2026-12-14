@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"sort"
+	"time"
+)
 
 type PlatformDescriptor struct {
 	Platform         string `json:"platform"`
@@ -32,6 +35,37 @@ func FindPlatformDescriptor(platform string) (PlatformDescriptor, bool) {
 	return PlatformDescriptor{}, false
 }
 
+func PlatformRank(platform string) int {
+	for i, p := range SupportedPlatforms {
+		if p.Platform == platform {
+			return i
+		}
+	}
+	return len(SupportedPlatforms) + 100
+}
+
+// SortHandlesForDisplay orders handles so that:
+// 1. Verified handles come first (in SupportedPlatforms order)
+// 2. Unverified handles from verifiable judges come next
+// 3. Handles from non-verifiable judges come last
+func SortHandlesForDisplay(handles []AccountHandle) []AccountHandle {
+	out := make([]AccountHandle, len(handles))
+	copy(out, handles)
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.IsVerified != b.IsVerified {
+			return a.IsVerified
+		}
+		da, _ := FindPlatformDescriptor(a.Platform)
+		db, _ := FindPlatformDescriptor(b.Platform)
+		if da.Verifiable != db.Verifiable {
+			return da.Verifiable
+		}
+		return PlatformRank(a.Platform) < PlatformRank(b.Platform)
+	})
+	return out
+}
+
 type Account struct {
 	ID                  int        `json:"id"`
 	Username            string     `json:"username"`
@@ -56,6 +90,9 @@ type AccountProfile struct {
 	Career         *string    `json:"career"`
 	AdmissionYear  *int       `json:"admission_year"`
 	GraduationYear *int       `json:"graduation_year"`
+	ShowPersonal   bool       `json:"show_personal"`
+	ShowAcademic   bool       `json:"show_academic"`
+	ShowHandles    bool       `json:"show_handles"`
 	UpdatedAt      *time.Time `json:"updated_at,omitempty"`
 }
 
@@ -109,6 +146,9 @@ type PublicAccountProfile struct {
 	Career         *string         `json:"career"`
 	AdmissionYear  *int            `json:"admission_year"`
 	GraduationYear *int            `json:"graduation_year"`
+	ShowPersonal   bool            `json:"show_personal"`
+	ShowAcademic   bool            `json:"show_academic"`
+	ShowHandles    bool            `json:"show_handles"`
 	TrackingStatus string          `json:"tracking_status"`
 	TrackedHandle  *string         `json:"tracked_handle"`
 	Handles        []AccountHandle `json:"handles"`

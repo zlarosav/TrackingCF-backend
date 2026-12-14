@@ -132,13 +132,18 @@ func (r *AccountRepository) FindByUsername(ctx context.Context, username string)
 func (r *AccountRepository) GetProfile(ctx context.Context, accountID int) (domain.AccountProfile, error) {
 	var p domain.AccountProfile
 	p.AccountID = accountID
+	p.ShowPersonal = true
+	p.ShowAcademic = true
+	p.ShowHandles = true
 	err := r.pool.QueryRow(ctx, `
-		SELECT first_name, last_name, bio, university, career, admission_year, graduation_year, updated_at
+		SELECT first_name, last_name, bio, university, career, admission_year, graduation_year,
+		       show_personal, show_academic, show_handles, updated_at
 		FROM account_profiles
 		WHERE account_id = $1
 	`, accountID).Scan(
 		&p.FirstName, &p.LastName, &p.Bio, &p.University, &p.Career,
-		&p.AdmissionYear, &p.GraduationYear, &p.UpdatedAt,
+		&p.AdmissionYear, &p.GraduationYear,
+		&p.ShowPersonal, &p.ShowAcademic, &p.ShowHandles, &p.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, nil
@@ -148,8 +153,11 @@ func (r *AccountRepository) GetProfile(ctx context.Context, accountID int) (doma
 
 func (r *AccountRepository) UpsertProfile(ctx context.Context, p domain.AccountProfile) error {
 	_, err := r.pool.Exec(ctx, `
-		INSERT INTO account_profiles (account_id, first_name, last_name, bio, university, career, admission_year, graduation_year)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO account_profiles (
+			account_id, first_name, last_name, bio, university, career, admission_year, graduation_year,
+			show_personal, show_academic, show_handles
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		ON CONFLICT (account_id) DO UPDATE SET
 			first_name = EXCLUDED.first_name,
 			last_name = EXCLUDED.last_name,
@@ -157,8 +165,12 @@ func (r *AccountRepository) UpsertProfile(ctx context.Context, p domain.AccountP
 			university = EXCLUDED.university,
 			career = EXCLUDED.career,
 			admission_year = EXCLUDED.admission_year,
-			graduation_year = EXCLUDED.graduation_year
-	`, p.AccountID, p.FirstName, p.LastName, p.Bio, p.University, p.Career, p.AdmissionYear, p.GraduationYear)
+			graduation_year = EXCLUDED.graduation_year,
+			show_personal = EXCLUDED.show_personal,
+			show_academic = EXCLUDED.show_academic,
+			show_handles = EXCLUDED.show_handles
+	`, p.AccountID, p.FirstName, p.LastName, p.Bio, p.University, p.Career, p.AdmissionYear, p.GraduationYear,
+		p.ShowPersonal, p.ShowAcademic, p.ShowHandles)
 	return err
 }
 
@@ -373,7 +385,8 @@ func (r *AccountRepository) FindPublicProfileByTrackedUserID(ctx context.Context
 	var pub domain.PublicAccountProfile
 	err := r.pool.QueryRow(ctx, `
 		SELECT a.id, a.username, a.tracking_status, u.handle, a.created_at,
-		       p.first_name, p.last_name, p.bio, p.university, p.career, p.admission_year, p.graduation_year
+		       p.first_name, p.last_name, p.bio, p.university, p.career, p.admission_year, p.graduation_year,
+		       COALESCE(p.show_personal, TRUE), COALESCE(p.show_academic, TRUE), COALESCE(p.show_handles, TRUE)
 		FROM accounts a
 		LEFT JOIN users u ON u.id = a.tracked_user_id
 		LEFT JOIN account_profiles p ON p.account_id = a.id
@@ -382,6 +395,7 @@ func (r *AccountRepository) FindPublicProfileByTrackedUserID(ctx context.Context
 	`, trackedUserID).Scan(
 		&accID, &pub.Username, &pub.TrackingStatus, &pub.TrackedHandle, &pub.CreatedAt,
 		&pub.FirstName, &pub.LastName, &pub.Bio, &pub.University, &pub.Career, &pub.AdmissionYear, &pub.GraduationYear,
+		&pub.ShowPersonal, &pub.ShowAcademic, &pub.ShowHandles,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -389,11 +403,26 @@ func (r *AccountRepository) FindPublicProfileByTrackedUserID(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
-	handles, err := r.ListHandlesByAccount(ctx, accID)
-	if err != nil {
-		return nil, err
+	if !pub.ShowPersonal {
+		pub.FirstName = nil
+		pub.LastName = nil
+		pub.Bio = nil
 	}
-	pub.Handles = handles
+	if !pub.ShowAcademic {
+		pub.University = nil
+		pub.Career = nil
+		pub.AdmissionYear = nil
+		pub.GraduationYear = nil
+	}
+	if pub.ShowHandles {
+		handles, err := r.ListHandlesByAccount(ctx, accID)
+		if err != nil {
+			return nil, err
+		}
+		pub.Handles = domain.SortHandlesForDisplay(handles)
+	} else {
+		pub.Handles = make([]domain.AccountHandle, 0)
+	}
 	return &pub, nil
 }
 

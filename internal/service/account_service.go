@@ -181,6 +181,9 @@ func (s *AccountService) UpdateProfile(ctx context.Context, accountID int, p dom
 		Career:         cleanOptString(p.Career, 200),
 		AdmissionYear:  p.AdmissionYear,
 		GraduationYear: p.GraduationYear,
+		ShowPersonal:   p.ShowPersonal,
+		ShowAcademic:   p.ShowAcademic,
+		ShowHandles:    p.ShowHandles,
 	}
 
 	if err := s.accountRepo.UpsertProfile(ctx, cleaned); err != nil {
@@ -254,20 +257,31 @@ func (s *AccountService) GetPublicProfileByUsername(ctx context.Context, usernam
 		return nil, err
 	}
 
-	return &domain.PublicAccountProfile{
+	pub := &domain.PublicAccountProfile{
 		Username:       acc.Username,
-		FirstName:      profile.FirstName,
-		LastName:       profile.LastName,
-		Bio:            profile.Bio,
-		University:     profile.University,
-		Career:         profile.Career,
-		AdmissionYear:  profile.AdmissionYear,
-		GraduationYear: profile.GraduationYear,
+		ShowPersonal:   profile.ShowPersonal,
+		ShowAcademic:   profile.ShowAcademic,
+		ShowHandles:    profile.ShowHandles,
 		TrackingStatus: acc.TrackingStatus,
 		TrackedHandle:  acc.TrackedHandle,
-		Handles:        handles,
+		Handles:        make([]domain.AccountHandle, 0),
 		CreatedAt:      acc.CreatedAt,
-	}, nil
+	}
+	if profile.ShowPersonal {
+		pub.FirstName = profile.FirstName
+		pub.LastName = profile.LastName
+		pub.Bio = profile.Bio
+	}
+	if profile.ShowAcademic {
+		pub.University = profile.University
+		pub.Career = profile.Career
+		pub.AdmissionYear = profile.AdmissionYear
+		pub.GraduationYear = profile.GraduationYear
+	}
+	if profile.ShowHandles {
+		pub.Handles = domain.SortHandlesForDisplay(handles)
+	}
+	return pub, nil
 }
 
 func (s *AccountService) ListAccountsForAdmin(ctx context.Context, statusFilter string) ([]domain.AdminAccountItem, error) {
