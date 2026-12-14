@@ -64,7 +64,6 @@ func NewRouter(cfg *config.Config, h Handlers, auditSvc *service.AuditService, i
 	adminProtected.DELETE("/users/:handle", h.Admin.DeleteUser)
 	adminProtected.GET("/audit-summary", h.Admin.GetAuditSummary)
 	adminProtected.GET("/audit-logs", h.Admin.GetAuditLogs)
-	adminProtected.POST("/backfill", h.Admin.Backfill)
 	adminProtected.GET("/accounts", h.Accounts.AdminListAccounts)
 	adminProtected.POST("/accounts/:id/approve-tracking", h.Accounts.AdminApproveTracking)
 	adminProtected.POST("/accounts/:id/reject-tracking", h.Accounts.AdminRejectTracking)

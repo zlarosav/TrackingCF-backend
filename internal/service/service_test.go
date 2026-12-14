@@ -6,6 +6,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/zlarosav/trackingcf-backend/internal/domain"
+	"github.com/zlarosav/trackingcf-backend/internal/external/codeforces"
 )
 
 func intPtr(v int) *int { return &v }
@@ -160,5 +161,23 @@ func TestCleanSocialLinks(t *testing.T) {
 
 	if _, err := CleanSocialLinks(domain.SocialLinks{Website: "javascript:alert(1)"}); err == nil {
 		t.Fatalf("expected javascript: URL to be rejected")
+	}
+}
+
+func TestFilterValidSubmissions_FullHistoryAndDedup(t *testing.T) {
+	subs := []codeforces.CFSubmission{
+		{Verdict: "OK", CreationTimeSeconds: 1735689600, Problem: codeforces.CFProblem{ContestID: 100, Index: "A", Name: "P1"}},
+		{Verdict: "WRONG_ANSWER", CreationTimeSeconds: 1735689500, Problem: codeforces.CFProblem{ContestID: 100, Index: "B", Name: "P2"}},
+		// Duplicate problem resolved earlier (pre-2024) should be deduplicated
+		{Verdict: "OK", CreationTimeSeconds: 1600000000, Problem: codeforces.CFProblem{ContestID: 100, Index: "A", Name: "P1"}},
+		// Unique problem resolved in 2020 (pre-2024) MUST be kept now
+		{Verdict: "OK", CreationTimeSeconds: 1580000000, Problem: codeforces.CFProblem{ContestID: 4, Index: "A", Name: "Watermelon"}},
+	}
+	got := FilterValidSubmissions(subs)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 valid submissions (including pre-2024), got %d: %+v", len(got), got)
+	}
+	if got[1].Problem.ContestID != 4 || got[1].Problem.Index != "A" {
+		t.Fatalf("expected pre-2024 problem 4A to be retained, got %+v", got[1].Problem)
 	}
 }

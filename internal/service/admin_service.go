@@ -173,13 +173,14 @@ func (s *AdminService) CreateTrackedUser(ctx context.Context, handle string, han
 	}
 
 	warnings := make([]string, 0)
-	if history, histErr := s.trackerSvc.GetEnrichedRatingHistory(ctx, cleanHandle); histErr != nil {
+	// Single deep initial fetch (up to 10,000 submissions), reused for rating_history to avoid a second user.status call.
+	trackResult, rawSubs := s.trackerSvc.TrackUserInitial(ctx, cleanHandle, cfInfo)
+
+	if history, histErr := s.trackerSvc.GetEnrichedRatingHistoryWithSubmissions(codeforces.WithInteractivePriority(ctx), cleanHandle, rawSubs); histErr != nil {
 		warnings = append(warnings, fmt.Sprintf("No se pudo obtener historial de ratings: %s", histErr.Error()))
 	} else {
 		_ = s.userRepo.UpdateRatingHistory(ctx, userID, history)
 	}
-
-	trackResult := s.trackerSvc.TrackUser(ctx, cleanHandle)
 
 	times, _ := s.trackerSvc.submissionRepo.GetSubmissionTimesByUser(ctx, userID)
 	streak, lastDate := CalculateStreakFromTimes(times, time.Now(), s.loc)

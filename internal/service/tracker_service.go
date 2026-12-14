@@ -18,7 +18,11 @@ import (
 	"github.com/zlarosav/trackingcf-backend/internal/repository"
 )
 
-const cutoffTimestamp2024 int64 = 1704067200 // 2024-01-01 00:00:00 UTC
+const (
+	initialTrackSubmissionCount      = 10000
+	incrementalManualSubmissionCount = 100
+	incrementalCronSubmissionCount   = 50
+)
 
 type TrackerService struct {
 	userRepo           *repository.UserRepository
@@ -64,9 +68,6 @@ func FilterValidSubmissions(submissions []codeforces.CFSubmission) []codeforces.
 		if sub.Verdict != "OK" {
 			continue
 		}
-		if sub.CreationTimeSeconds < cutoffTimestamp2024 {
-			continue
-		}
 		key := fmt.Sprintf("%d%s", sub.Problem.ContestID, sub.Problem.Index)
 		if _, exists := seen[key]; exists {
 			continue
@@ -94,20 +95,56 @@ func FormatCFSubmission(sub codeforces.CFSubmission) domain.SubmissionInput {
 }
 
 func (s *TrackerService) TrackUser(ctx context.Context, handle string) domain.TrackResult {
-	return s.trackUserInternal(codeforces.WithInteractivePriority(ctx), handle, nil)
+	res, _ := s.trackUserInternal(codeforces.WithInteractivePriority(ctx), handle, nil, true, false)
+	return res
 }
 
-func (s *TrackerService) trackUserInternal(ctx context.Context, handle string, prefetchedInfo *codeforces.CFUser) domain.TrackResult {
-	slog.Info("Tracking user", "handle", handle)
+// TrackUserInitial performs a single deep Codeforces fetch (up to 10,000 submissions),
+// stores all accepted submissions, stats and streak, and returns the raw submissions
+// so callers can reuse them to enrich rating_history without a second user.status call.
+func (s *TrackerService) TrackUserInitial(ctx context.Context, handle string, prefetchedInfo *codeforces.CFUser) (domain.TrackResult, []codeforces.CFSubmission) {
+	return s.trackUserInternal(codeforces.WithInteractivePriority(ctx), handle, prefetchedInfo, true, true)
+}
+
+// TrackAllUsersFull performs a one-time full (up to 10,000 submissions) paced resync for all enabled users.
+func (s *TrackerService) TrackAllUsersFull(ctx context.Context) ([]domain.TrackResult, error) {
+	users, err := s.userRepo.ListEnabledUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	handles := make([]string, 0, len(users))
+	for _, u := range users {
+		handles = append(handles, u.Handle)
+	}
+	infoByHandle := s.cfClient.GetUsersInfoBatch(ctx, handles)
+
+	results := make([]domain.TrackResult, 0, len(users))
+	for _, u := range users {
+		if err := ctx.Err(); err != nil {
+			return results, err
+		}
+		var prefetched *codeforces.CFUser
+		if info, ok := infoByHandle[strings.ToLower(u.Handle)]; ok {
+			copyInfo := info
+			prefetched = &copyInfo
+		}
+		res, _ := s.trackUserInternal(ctx, u.Handle, prefetched, true, true)
+		results = append(results, res)
+	}
+	return results, nil
+}
+
+func (s *TrackerService) trackUserInternal(ctx context.Context, handle string, prefetchedInfo *codeforces.CFUser, isManual bool, forceFull bool) (domain.TrackResult, []codeforces.CFSubmission) {
+	slog.Info("Tracking user", "handle", handle, "forceFull", forceFull)
 
 	user, err := s.userRepo.FindByHandle(ctx, handle)
 	if err != nil {
 		errMsg := err.Error()
-		return domain.TrackResult{Handle: handle, Error: &errMsg}
+		return domain.TrackResult{Handle: handle, Error: &errMsg}, nil
 	}
 	if user == nil {
 		errMsg := fmt.Sprintf("Usuario %s no encontrado en la base de datos", handle)
-		return domain.TrackResult{Handle: handle, Error: &errMsg}
+		return domain.TrackResult{Handle: handle, Error: &errMsg}, nil
 	}
 
 	currentAvatar := user.AvatarURL
@@ -173,38 +210,46 @@ func (s *TrackerService) trackUserInternal(ctx context.Context, handle string, p
 		}
 	}
 
-	count := 500
-	if user.LastSubmissionTime != nil {
-		count = 100
+	count := initialTrackSubmissionCount
+	if !forceFull && user.LastSubmissionTime != nil {
+		if isManual {
+			count = incrementalManualSubmissionCount
+		} else {
+			count = incrementalCronSubmissionCount
+		}
 	}
 	rawSubs, err := s.cfClient.GetUserSubmissions(ctx, handle, count)
 	if err != nil {
 		errMsg := err.Error()
 		slog.Error("Error tracking user", "handle", handle, "error", errMsg)
-		return domain.TrackResult{Handle: handle, Error: &errMsg}
+		return domain.TrackResult{Handle: handle, Error: &errMsg}, nil
 	}
 	if len(rawSubs) == 0 {
-		return domain.TrackResult{Handle: handle, NewSubmissions: 0}
+		return domain.TrackResult{Handle: handle, NewSubmissions: 0}, rawSubs
 	}
 
 	validSubs := FilterValidSubmissions(rawSubs)
 	if len(validSubs) == 0 {
-		return domain.TrackResult{Handle: handle, NewSubmissions: 0}
+		return domain.TrackResult{Handle: handle, NewSubmissions: 0}, rawSubs
 	}
 
 	formatted := make([]domain.SubmissionInput, 0, len(validSubs))
+	var latestTime time.Time
 	for _, sub := range validSubs {
-		formatted = append(formatted, FormatCFSubmission(sub))
+		f := FormatCFSubmission(sub)
+		if f.SubmissionTime.After(latestTime) {
+			latestTime = f.SubmissionTime
+		}
+		formatted = append(formatted, f)
 	}
 
 	newCount, err := s.submissionRepo.BulkUpsert(ctx, user.ID, formatted)
 	if err != nil {
 		errMsg := err.Error()
-		return domain.TrackResult{Handle: handle, Error: &errMsg}
+		return domain.TrackResult{Handle: handle, Error: &errMsg}, rawSubs
 	}
 
-	if newCount > 0 && len(formatted) > 0 {
-		latestTime := formatted[0].SubmissionTime
+	if !latestTime.IsZero() && (user.LastSubmissionTime == nil || latestTime.After(*user.LastSubmissionTime)) {
 		_ = s.userRepo.UpdateUserInfo(ctx, user.ID, domain.UserProfileUpdate{
 			AvatarURL:          currentAvatar,
 			Rating:             currentRating,
@@ -232,7 +277,7 @@ func (s *TrackerService) trackUserInternal(ctx context.Context, handle string, p
 
 	if _, err := s.statsSvc.CalculateUserStats(ctx, user.ID); err != nil {
 		errMsg := err.Error()
-		return domain.TrackResult{Handle: handle, Error: &errMsg}
+		return domain.TrackResult{Handle: handle, Error: &errMsg}, rawSubs
 	}
 
 	if newCount > 0 && len(formatted) > 0 {
@@ -243,12 +288,12 @@ func (s *TrackerService) trackUserInternal(ctx context.Context, handle string, p
 	}
 
 	_ = s.userRepo.UpdateLastUpdated(ctx, user.ID)
-	slog.Info("User tracked", "handle", handle, "newSubmissions", newCount)
+	slog.Info("User tracked", "handle", handle, "newSubmissions", newCount, "fetched", count)
 
 	return domain.TrackResult{
 		Handle:         handle,
 		NewSubmissions: newCount,
-	}
+	}, rawSubs
 }
 
 func (s *TrackerService) TrackAllUsers(ctx context.Context) ([]domain.TrackResult, error) {
@@ -289,7 +334,7 @@ func (s *TrackerService) TrackAllUsers(ctx context.Context) ([]domain.TrackResul
 			copyInfo := info
 			prefetched = &copyInfo
 		}
-		res := s.trackUserInternal(ctx, u.Handle, prefetched)
+		res, _ := s.trackUserInternal(ctx, u.Handle, prefetched, false, false)
 		results = append(results, res)
 		totalNew += res.NewSubmissions
 		if res.Error != nil {
@@ -334,63 +379,6 @@ func (s *TrackerService) SyncRatingHistoryIfChanged(ctx context.Context, userID 
 	return true, nil
 }
 
-type BackfillResult struct {
-	Handle         string  `json:"handle"`
-	NewSubmissions int     `json:"newSubmissions,omitempty"`
-	Error          *string `json:"error,omitempty"`
-}
-
-func (s *TrackerService) BackfillAllEnabledUsers(ctx context.Context) ([]BackfillResult, error) {
-	users, err := s.userRepo.ListEnabledUsers(ctx)
-	if err != nil {
-		return nil, err
-	}
-	results := make([]BackfillResult, 0)
-
-	for _, u := range users {
-		raw, err := s.cfClient.GetUserSubmissions(ctx, u.Handle, 5000)
-		if err != nil {
-			msg := err.Error()
-			results = append(results, BackfillResult{Handle: u.Handle, Error: &msg})
-			continue
-		}
-		if len(raw) == 0 {
-			continue
-		}
-
-		formatted := make([]domain.SubmissionInput, 0)
-		for _, sub := range raw {
-			if sub.Verdict != "OK" || sub.CreationTimeSeconds < cutoffTimestamp2024 {
-				continue
-			}
-			formatted = append(formatted, FormatCFSubmission(sub))
-		}
-		if len(formatted) == 0 {
-			continue
-		}
-
-		newCount, err := s.submissionRepo.BulkUpsert(ctx, u.ID, formatted)
-		if err != nil {
-			msg := err.Error()
-			results = append(results, BackfillResult{Handle: u.Handle, Error: &msg})
-			continue
-		}
-		_, _ = s.statsSvc.CalculateUserStats(ctx, u.ID)
-		if newCount > 0 {
-			_ = s.userRepo.UpdateLastSubmissionTime(ctx, u.ID, formatted[0].SubmissionTime)
-		}
-		results = append(results, BackfillResult{Handle: u.Handle, NewSubmissions: newCount})
-
-		select {
-		case <-ctx.Done():
-			return results, ctx.Err()
-		case <-time.After(600 * time.Millisecond):
-		}
-	}
-
-	return results, nil
-}
-
 type EnrichedContestProblem struct {
 	Index     string   `json:"index"`
 	Name      string   `json:"name"`
@@ -412,6 +400,10 @@ type EnrichedRatingEvent struct {
 }
 
 func (s *TrackerService) GetEnrichedRatingHistory(ctx context.Context, handle string) ([]EnrichedRatingEvent, error) {
+	return s.GetEnrichedRatingHistoryWithSubmissions(ctx, handle, nil)
+}
+
+func (s *TrackerService) GetEnrichedRatingHistoryWithSubmissions(ctx context.Context, handle string, prefetchedSubs []codeforces.CFSubmission) ([]EnrichedRatingEvent, error) {
 	var (
 		ratingHistory []codeforces.CFRatingChange
 		submissions   []codeforces.CFSubmission
@@ -419,16 +411,21 @@ func (s *TrackerService) GetEnrichedRatingHistory(ctx context.Context, handle st
 		subsErr       error
 		wg            sync.WaitGroup
 	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
+	if prefetchedSubs != nil {
+		submissions = prefetchedSubs
 		ratingHistory, ratingErr = s.cfClient.GetUserRatingHistory(ctx, handle)
-	}()
-	go func() {
-		defer wg.Done()
-		submissions, subsErr = s.cfClient.GetUserSubmissions(ctx, handle, 5000)
-	}()
-	wg.Wait()
+	} else {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			ratingHistory, ratingErr = s.cfClient.GetUserRatingHistory(ctx, handle)
+		}()
+		go func() {
+			defer wg.Done()
+			submissions, subsErr = s.cfClient.GetUserSubmissions(ctx, handle, initialTrackSubmissionCount)
+		}()
+		wg.Wait()
+	}
 
 	if ratingErr != nil {
 		return nil, ratingErr

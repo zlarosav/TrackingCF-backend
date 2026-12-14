@@ -44,16 +44,6 @@ func main() {
 		runTracker(ctx, c, args)
 	case "contests":
 		runContests(ctx, c, args)
-	case "backfill":
-		res, err := c.TrackerService.BackfillAllEnabledUsers(ctx)
-		exitIfErr(err)
-		for _, r := range res {
-			if r.Error != nil {
-				fmt.Printf("[ERR] %s: %s\n", r.Handle, *r.Error)
-			} else {
-				fmt.Printf("[OK] %s: %d submissions\n", r.Handle, r.NewSubmissions)
-			}
-		}
 	case "avatars":
 		if len(args) > 0 && args[0] == "normalize" {
 			n, err := c.StreakService.NormalizeStoredAvatarURLs(ctx)
@@ -138,6 +128,30 @@ func runTracker(ctx context.Context, c *app.Container, args []string) {
 		fmt.Printf("[OK] Tracked %d users.\n", len(res))
 		return
 	}
+	if len(args) > 0 && args[0] == "full" {
+		fs := flag.NewFlagSet("tracker full", flag.ExitOnError)
+		handle := fs.String("handle", "", "Optional single Codeforces handle")
+		_ = fs.Parse(args[1:])
+		if strings.TrimSpace(*handle) != "" {
+			r, _ := c.TrackerService.TrackUserInitial(ctx, strings.TrimSpace(*handle), nil)
+			if r.Error != nil {
+				fmt.Printf("[ERR] %s: %s\n", r.Handle, *r.Error)
+				os.Exit(1)
+			}
+			fmt.Printf("[OK] %s: %d submissions upserted\n", r.Handle, r.NewSubmissions)
+			return
+		}
+		res, err := c.TrackerService.TrackAllUsersFull(ctx)
+		exitIfErr(err)
+		for _, r := range res {
+			if r.Error != nil {
+				fmt.Printf("[ERR] %s: %s\n", r.Handle, *r.Error)
+			} else {
+				fmt.Printf("[OK] %s: %d submissions upserted\n", r.Handle, r.NewSubmissions)
+			}
+		}
+		return
+	}
 	printUsage()
 	os.Exit(1)
 }
@@ -178,7 +192,7 @@ Usage:
   trackingcf-cli user rename --handle=<old> --new-handle=<new>
   trackingcf-cli user toggle --handle=<h>
   trackingcf-cli tracker run
+  trackingcf-cli tracker full [--handle=<h>]
   trackingcf-cli contests update
-  trackingcf-cli backfill
   trackingcf-cli avatars normalize`)
 }

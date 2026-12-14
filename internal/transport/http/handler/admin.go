@@ -407,22 +407,6 @@ func (h *AdminHandler) GetAuditLogs(c *gin.Context) {
 	})
 }
 
-func (h *AdminHandler) Backfill(c *gin.Context) {
-	results, err := h.trackerSvc.BackfillAllEnabledUsers(c.Request.Context())
-	if err != nil {
-		respondError(c, err, err.Error())
-		return
-	}
-	h.auditSvc.LogAction(c.Request.Context(), domain.AuditEntry{
-		AdminID:   adminIDPtr(c),
-		Action:    "BACKFILL",
-		Details:   map[string]any{"results": results},
-		IP:        clientIP(c),
-		UserAgent: userAgent(c),
-	})
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": results})
-}
-
 func parseFlexibleFlag(val any, fallback bool) bool {
 	if val == nil {
 		return fallback
