@@ -206,7 +206,7 @@ func (s *VerificationService) CheckChallenge(ctx context.Context, accountID int,
 		if platform == "ATCODER" {
 			hint = "No encontramos el código en el campo Affiliation de tu perfil público de AtCoder. Verifica que guardaste los cambios en atcoder.jp/settings e intenta de nuevo."
 		} else if platform == "LEETCODE" {
-			hint = "No encontramos el código en tu perfil público de LeetCode (Summary / About Me o Name). Verifica que guardaste los cambios en leetcode.com/profile e intenta de nuevo."
+			hint = "No encontramos el código en tu campo Display Name de LeetCode. Verifica que guardaste los cambios en leetcode.com/profile e intenta de nuevo."
 		}
 		return &CheckVerificationResult{
 			Verified: false,
