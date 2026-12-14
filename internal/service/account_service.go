@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/mail"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -164,12 +165,102 @@ func cleanOptString(raw *string, maxLen int) *string {
 	return &s
 }
 
+func normalizeSocialURL(raw, handlePrefix string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if len(s) > 300 {
+		return "", domain.ErrBadRequest("INVALID_URL", "Un enlace supera el máximo de 300 caracteres")
+	}
+
+	lower := strings.ToLower(s)
+	// Block dangerous schemes (javascript:, data:, vbscript:, file:, etc.)
+	if idx := strings.IndexByte(lower, ':'); idx > 0 {
+		scheme := lower[:idx]
+		if !strings.Contains(scheme, "/") && !strings.Contains(scheme, ".") && scheme != "http" && scheme != "https" {
+			return "", domain.ErrBadRequest("INVALID_URL", "Solo se permiten enlaces http:// o https://")
+		}
+	}
+
+	// If handlePrefix is provided and user typed just "@user" or "user" (no slash, no dot), expand cleanly.
+	if handlePrefix != "" && !strings.Contains(s, "://") && !strings.Contains(s, "/") && !strings.Contains(s, ".") {
+		handle := strings.TrimPrefix(s, "@")
+		if handle == "" {
+			return "", nil
+		}
+		s = handlePrefix + handle
+	} else if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		s = "https://" + s
+	}
+
+	u, err := url.ParseRequestURI(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || !strings.Contains(u.Host, ".") {
+		return "", domain.ErrBadRequest("INVALID_URL", fmt.Sprintf("Enlace inválido: %s", raw))
+	}
+	return u.String(), nil
+}
+
+func CleanSocialLinks(in domain.SocialLinks) (domain.SocialLinks, error) {
+	var out domain.SocialLinks
+	var err error
+	if out.GitHub, err = normalizeSocialURL(in.GitHub, "https://github.com/"); err != nil {
+		return out, err
+	}
+	if out.LinkedIn, err = normalizeSocialURL(in.LinkedIn, "https://linkedin.com/in/"); err != nil {
+		return out, err
+	}
+	if out.Instagram, err = normalizeSocialURL(in.Instagram, "https://instagram.com/"); err != nil {
+		return out, err
+	}
+	if out.X, err = normalizeSocialURL(in.X, "https://x.com/"); err != nil {
+		return out, err
+	}
+	if out.Website, err = normalizeSocialURL(in.Website, ""); err != nil {
+		return out, err
+	}
+
+	out.Custom = make([]domain.CustomSocialLink, 0, len(in.Custom))
+	for _, item := range in.Custom {
+		cleanURL, err := normalizeSocialURL(item.URL, "")
+		if err != nil {
+			return out, err
+		}
+		if cleanURL == "" {
+			continue
+		}
+		label := strings.TrimSpace(item.Label)
+		if len(label) > 40 {
+			label = label[:40]
+		}
+		if label == "" {
+			if parsed, pErr := url.Parse(cleanURL); pErr == nil && parsed.Host != "" {
+				label = strings.TrimPrefix(parsed.Host, "www.")
+			} else {
+				label = "Enlace"
+			}
+		}
+		out.Custom = append(out.Custom, domain.CustomSocialLink{
+			Label: label,
+			URL:   cleanURL,
+		})
+		if len(out.Custom) >= 5 {
+			break
+		}
+	}
+	return out, nil
+}
+
 func (s *AccountService) UpdateProfile(ctx context.Context, accountID int, p domain.AccountProfile) (domain.AccountProfile, error) {
 	if p.AdmissionYear != nil && (*p.AdmissionYear < 1970 || *p.AdmissionYear > 2040) {
 		return domain.AccountProfile{}, domain.ErrBadRequest("INVALID_YEAR", "Año de ingreso inválido")
 	}
 	if p.GraduationYear != nil && (*p.GraduationYear < 1970 || *p.GraduationYear > 2050) {
 		return domain.AccountProfile{}, domain.ErrBadRequest("INVALID_YEAR", "Año de egreso inválido")
+	}
+	cleanSocials, err := CleanSocialLinks(p.SocialLinks)
+	if err != nil {
+		return domain.AccountProfile{}, err
 	}
 
 	cleaned := domain.AccountProfile{
@@ -184,6 +275,8 @@ func (s *AccountService) UpdateProfile(ctx context.Context, accountID int, p dom
 		ShowPersonal:   p.ShowPersonal,
 		ShowAcademic:   p.ShowAcademic,
 		ShowHandles:    p.ShowHandles,
+		ShowSocials:    p.ShowSocials,
+		SocialLinks:    cleanSocials,
 	}
 
 	if err := s.accountRepo.UpsertProfile(ctx, cleaned); err != nil {
@@ -262,6 +355,8 @@ func (s *AccountService) GetPublicProfileByUsername(ctx context.Context, slug st
 			ShowPersonal:   profile.ShowPersonal,
 			ShowAcademic:   profile.ShowAcademic,
 			ShowHandles:    profile.ShowHandles,
+			ShowSocials:    profile.ShowSocials,
+			SocialLinks:    domain.SocialLinks{Custom: make([]domain.CustomSocialLink, 0)},
 			TrackingStatus: acc.TrackingStatus,
 			TrackedHandle:  acc.TrackedHandle,
 			Handles:        make([]domain.AccountHandle, 0),
@@ -280,6 +375,9 @@ func (s *AccountService) GetPublicProfileByUsername(ctx context.Context, slug st
 		}
 		if profile.ShowHandles {
 			pub.Handles = domain.SortHandlesForDisplay(handles)
+		}
+		if profile.ShowSocials {
+			pub.SocialLinks = profile.SocialLinks
 		}
 		return pub, nil
 	}

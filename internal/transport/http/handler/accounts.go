@@ -118,16 +118,18 @@ func (h *AccountsHandler) GetMe(c *gin.Context) {
 }
 
 type updateProfileRequest struct {
-	FirstName      *string `json:"first_name"`
-	LastName       *string `json:"last_name"`
-	Bio            *string `json:"bio"`
-	University     *string `json:"university"`
-	Career         *string `json:"career"`
-	AdmissionYear  *int    `json:"admission_year"`
-	GraduationYear *int    `json:"graduation_year"`
-	ShowPersonal   *bool   `json:"show_personal"`
-	ShowAcademic   *bool   `json:"show_academic"`
-	ShowHandles    *bool   `json:"show_handles"`
+	FirstName      *string             `json:"first_name"`
+	LastName       *string             `json:"last_name"`
+	Bio            *string             `json:"bio"`
+	University     *string             `json:"university"`
+	Career         *string             `json:"career"`
+	AdmissionYear  *int                `json:"admission_year"`
+	GraduationYear *int                `json:"graduation_year"`
+	ShowPersonal   *bool               `json:"show_personal"`
+	ShowAcademic   *bool               `json:"show_academic"`
+	ShowHandles    *bool               `json:"show_handles"`
+	ShowSocials    *bool               `json:"show_socials"`
+	SocialLinks    *domain.SocialLinks `json:"social_links"`
 }
 
 func (h *AccountsHandler) UpdateProfile(c *gin.Context) {
@@ -150,6 +152,14 @@ func (h *AccountsHandler) UpdateProfile(c *gin.Context) {
 	if req.ShowHandles != nil {
 		showHandles = *req.ShowHandles
 	}
+	showSocials := true
+	if req.ShowSocials != nil {
+		showSocials = *req.ShowSocials
+	}
+	var socials domain.SocialLinks
+	if req.SocialLinks != nil {
+		socials = *req.SocialLinks
+	}
 
 	profile, err := h.accountSvc.UpdateProfile(c.Request.Context(), accountID, domain.AccountProfile{
 		FirstName:      req.FirstName,
@@ -162,6 +172,8 @@ func (h *AccountsHandler) UpdateProfile(c *gin.Context) {
 		ShowPersonal:   showPersonal,
 		ShowAcademic:   showAcademic,
 		ShowHandles:    showHandles,
+		ShowSocials:    showSocials,
+		SocialLinks:    socials,
 	})
 	if err != nil {
 		respondError(c, err, "Error al actualizar perfil")

@@ -82,19 +82,39 @@ type Account struct {
 	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
+type CustomSocialLink struct {
+	Label string `json:"label"`
+	URL   string `json:"url"`
+}
+
+type SocialLinks struct {
+	GitHub    string             `json:"github,omitempty"`
+	LinkedIn  string             `json:"linkedin,omitempty"`
+	Instagram string             `json:"instagram,omitempty"`
+	X         string             `json:"x,omitempty"`
+	Website   string             `json:"website,omitempty"`
+	Custom    []CustomSocialLink `json:"custom,omitempty"`
+}
+
+func (s SocialLinks) IsEmpty() bool {
+	return s.GitHub == "" && s.LinkedIn == "" && s.Instagram == "" && s.X == "" && s.Website == "" && len(s.Custom) == 0
+}
+
 type AccountProfile struct {
-	AccountID      int        `json:"account_id,omitempty"`
-	FirstName      *string    `json:"first_name"`
-	LastName       *string    `json:"last_name"`
-	Bio            *string    `json:"bio"`
-	University     *string    `json:"university"`
-	Career         *string    `json:"career"`
-	AdmissionYear  *int       `json:"admission_year"`
-	GraduationYear *int       `json:"graduation_year"`
-	ShowPersonal   bool       `json:"show_personal"`
-	ShowAcademic   bool       `json:"show_academic"`
-	ShowHandles    bool       `json:"show_handles"`
-	UpdatedAt      *time.Time `json:"updated_at,omitempty"`
+	AccountID      int         `json:"account_id,omitempty"`
+	FirstName      *string     `json:"first_name"`
+	LastName       *string     `json:"last_name"`
+	Bio            *string     `json:"bio"`
+	University     *string     `json:"university"`
+	Career         *string     `json:"career"`
+	AdmissionYear  *int        `json:"admission_year"`
+	GraduationYear *int        `json:"graduation_year"`
+	ShowPersonal   bool        `json:"show_personal"`
+	ShowAcademic   bool        `json:"show_academic"`
+	ShowHandles    bool        `json:"show_handles"`
+	ShowSocials    bool        `json:"show_socials"`
+	SocialLinks    SocialLinks `json:"social_links"`
+	UpdatedAt      *time.Time  `json:"updated_at,omitempty"`
 }
 
 type AccountHandle struct {
@@ -152,6 +172,8 @@ type PublicAccountProfile struct {
 	ShowPersonal   bool            `json:"show_personal"`
 	ShowAcademic   bool            `json:"show_academic"`
 	ShowHandles    bool            `json:"show_handles"`
+	ShowSocials    bool            `json:"show_socials"`
+	SocialLinks    SocialLinks     `json:"social_links"`
 	TrackingStatus string          `json:"tracking_status"`
 	TrackedHandle  *string         `json:"tracked_handle"`
 	Handles        []AccountHandle `json:"handles"`

@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 	_ "time/tzdata"
+
+	"github.com/zlarosav/trackingcf-backend/internal/domain"
 )
 
 func intPtr(v int) *int { return &v }
@@ -127,5 +129,36 @@ func TestChatRateLimiter(t *testing.T) {
 	nextDay := base.Add(24 * time.Hour)
 	if q, err := svc.ConsumeQuota(42, nextDay); err != nil || q.Remaining != 4 {
 		t.Fatalf("next day should reset quota, got q=%+v err=%v", q, err)
+	}
+}
+
+func TestCleanSocialLinks(t *testing.T) {
+	cleaned, err := CleanSocialLinks(domain.SocialLinks{
+		GitHub:    "@zlarosav",
+		Instagram: "zlarosav",
+		LinkedIn:  "https://linkedin.com/in/zlarosav",
+		Website:   "zlarosav.dev",
+		Custom: []domain.CustomSocialLink{
+			{Label: "Blog", URL: "https://blog.example.com/cp"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cleaned.GitHub != "https://github.com/zlarosav" {
+		t.Fatalf("github=%q", cleaned.GitHub)
+	}
+	if cleaned.Instagram != "https://instagram.com/zlarosav" {
+		t.Fatalf("instagram=%q", cleaned.Instagram)
+	}
+	if cleaned.Website != "https://zlarosav.dev" {
+		t.Fatalf("website=%q", cleaned.Website)
+	}
+	if len(cleaned.Custom) != 1 || cleaned.Custom[0].Label != "Blog" {
+		t.Fatalf("custom=%+v", cleaned.Custom)
+	}
+
+	if _, err := CleanSocialLinks(domain.SocialLinks{Website: "javascript:alert(1)"}); err == nil {
+		t.Fatalf("expected javascript: URL to be rejected")
 	}
 }

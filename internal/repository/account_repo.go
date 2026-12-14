@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -147,35 +148,57 @@ func (r *AccountRepository) FindByUsername(ctx context.Context, username string)
 	return &acc, nil
 }
 
+func parseSocialLinksJSON(raw []byte) domain.SocialLinks {
+	var sl domain.SocialLinks
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &sl)
+	}
+	if sl.Custom == nil {
+		sl.Custom = make([]domain.CustomSocialLink, 0)
+	}
+	return sl
+}
+
 func (r *AccountRepository) GetProfile(ctx context.Context, accountID int) (domain.AccountProfile, error) {
 	var p domain.AccountProfile
 	p.AccountID = accountID
 	p.ShowPersonal = true
 	p.ShowAcademic = true
 	p.ShowHandles = true
+	p.ShowSocials = true
+	p.SocialLinks.Custom = make([]domain.CustomSocialLink, 0)
+	var socialRaw []byte
 	err := r.pool.QueryRow(ctx, `
 		SELECT first_name, last_name, bio, university, career, admission_year, graduation_year,
-		       show_personal, show_academic, show_handles, updated_at
+		       show_personal, show_academic, show_handles, show_socials, social_links, updated_at
 		FROM account_profiles
 		WHERE account_id = $1
 	`, accountID).Scan(
 		&p.FirstName, &p.LastName, &p.Bio, &p.University, &p.Career,
 		&p.AdmissionYear, &p.GraduationYear,
-		&p.ShowPersonal, &p.ShowAcademic, &p.ShowHandles, &p.UpdatedAt,
+		&p.ShowPersonal, &p.ShowAcademic, &p.ShowHandles, &p.ShowSocials, &socialRaw, &p.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, nil
 	}
-	return p, err
+	if err != nil {
+		return p, err
+	}
+	p.SocialLinks = parseSocialLinksJSON(socialRaw)
+	return p, nil
 }
 
 func (r *AccountRepository) UpsertProfile(ctx context.Context, p domain.AccountProfile) error {
-	_, err := r.pool.Exec(ctx, `
+	socialJSON, err := json.Marshal(p.SocialLinks)
+	if err != nil {
+		socialJSON = []byte("{}")
+	}
+	_, err = r.pool.Exec(ctx, `
 		INSERT INTO account_profiles (
 			account_id, first_name, last_name, bio, university, career, admission_year, graduation_year,
-			show_personal, show_academic, show_handles
+			show_personal, show_academic, show_handles, show_socials, social_links
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT (account_id) DO UPDATE SET
 			first_name = EXCLUDED.first_name,
 			last_name = EXCLUDED.last_name,
@@ -186,9 +209,11 @@ func (r *AccountRepository) UpsertProfile(ctx context.Context, p domain.AccountP
 			graduation_year = EXCLUDED.graduation_year,
 			show_personal = EXCLUDED.show_personal,
 			show_academic = EXCLUDED.show_academic,
-			show_handles = EXCLUDED.show_handles
+			show_handles = EXCLUDED.show_handles,
+			show_socials = EXCLUDED.show_socials,
+			social_links = EXCLUDED.social_links
 	`, p.AccountID, p.FirstName, p.LastName, p.Bio, p.University, p.Career, p.AdmissionYear, p.GraduationYear,
-		p.ShowPersonal, p.ShowAcademic, p.ShowHandles)
+		p.ShowPersonal, p.ShowAcademic, p.ShowHandles, p.ShowSocials, socialJSON)
 	return err
 }
 
@@ -401,10 +426,12 @@ func (r *AccountRepository) ListAccountsForAdmin(ctx context.Context, statusFilt
 func (r *AccountRepository) FindPublicProfileByTrackedUserID(ctx context.Context, trackedUserID int) (*domain.PublicAccountProfile, error) {
 	var accID int
 	var pub domain.PublicAccountProfile
+	var socialRaw []byte
 	err := r.pool.QueryRow(ctx, `
 		SELECT a.id, a.username, a.tracking_status, u.handle, u.avatar_url, a.created_at,
 		       p.first_name, p.last_name, p.bio, p.university, p.career, p.admission_year, p.graduation_year,
-		       COALESCE(p.show_personal, TRUE), COALESCE(p.show_academic, TRUE), COALESCE(p.show_handles, TRUE)
+		       COALESCE(p.show_personal, TRUE), COALESCE(p.show_academic, TRUE), COALESCE(p.show_handles, TRUE),
+		       COALESCE(p.show_socials, TRUE), COALESCE(p.social_links, '{}'::jsonb)
 		FROM accounts a
 		LEFT JOIN users u ON u.id = a.tracked_user_id
 		LEFT JOIN account_profiles p ON p.account_id = a.id
@@ -413,7 +440,7 @@ func (r *AccountRepository) FindPublicProfileByTrackedUserID(ctx context.Context
 	`, trackedUserID).Scan(
 		&accID, &pub.Username, &pub.TrackingStatus, &pub.TrackedHandle, &pub.AvatarURL, &pub.CreatedAt,
 		&pub.FirstName, &pub.LastName, &pub.Bio, &pub.University, &pub.Career, &pub.AdmissionYear, &pub.GraduationYear,
-		&pub.ShowPersonal, &pub.ShowAcademic, &pub.ShowHandles,
+		&pub.ShowPersonal, &pub.ShowAcademic, &pub.ShowHandles, &pub.ShowSocials, &socialRaw,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -433,6 +460,11 @@ func (r *AccountRepository) FindPublicProfileByTrackedUserID(ctx context.Context
 		pub.Career = nil
 		pub.AdmissionYear = nil
 		pub.GraduationYear = nil
+	}
+	if pub.ShowSocials {
+		pub.SocialLinks = parseSocialLinksJSON(socialRaw)
+	} else {
+		pub.SocialLinks = domain.SocialLinks{Custom: make([]domain.CustomSocialLink, 0)}
 	}
 	if pub.ShowHandles {
 		handles, err := r.ListHandlesByAccount(ctx, accID)
