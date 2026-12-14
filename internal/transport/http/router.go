@@ -21,7 +21,7 @@ type Handlers struct {
 	Accounts      *handler.AccountsHandler
 }
 
-func NewRouter(cfg *config.Config, h Handlers, auditSvc *service.AuditService) *gin.Engine {
+func NewRouter(cfg *config.Config, h Handlers, auditSvc *service.AuditService, isAdminChecker middleware.AccountAdminChecker) *gin.Engine {
 	if cfg.Env == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	} else {
@@ -38,7 +38,7 @@ func NewRouter(cfg *config.Config, h Handlers, auditSvc *service.AuditService) *
 	r.Use(middleware.CORSMiddleware(cfg.AllowedOrigins, cfg.AllowCloudflarePages))
 	r.Use(middleware.RequestLogger())
 
-	authMW := middleware.AuthMiddleware(cfg.JWTSecret)
+	authMW := middleware.AuthMiddleware(cfg.JWTSecret, isAdminChecker)
 	userAuthMW := middleware.UserAuthMiddleware(cfg.JWTSecret)
 	auditMW := middleware.AuditMiddleware(auditSvc)
 
@@ -68,6 +68,7 @@ func NewRouter(cfg *config.Config, h Handlers, auditSvc *service.AuditService) *
 	adminProtected.GET("/accounts", h.Accounts.AdminListAccounts)
 	adminProtected.POST("/accounts/:id/approve-tracking", h.Accounts.AdminApproveTracking)
 	adminProtected.POST("/accounts/:id/reject-tracking", h.Accounts.AdminRejectTracking)
+	adminProtected.PUT("/accounts/:id/admin-role", h.Accounts.AdminSetAdminRole)
 
 	// User account authentication (public)
 	authGroup := api.Group("/auth")

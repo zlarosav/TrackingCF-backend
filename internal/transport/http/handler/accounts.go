@@ -275,22 +275,22 @@ func (h *AccountsHandler) AdminApproveTracking(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "ID de cuenta inválido"})
 		return
 	}
-	aid := adminIDPtr(c)
-	adminID := 0
-	if aid != nil {
-		adminID = *aid
+	actorID := accountIDFromContext(c)
+	var approverPtr *int
+	if actorID > 0 {
+		approverPtr = &actorID
 	}
 
-	updated, err := h.accountSvc.ApproveTracking(c.Request.Context(), id, adminID)
+	updated, err := h.accountSvc.ApproveTracking(c.Request.Context(), id, approverPtr)
 	if err != nil {
 		respondError(c, err, "Error al aprobar tracking")
 		return
 	}
 
 	h.auditSvc.LogAction(c.Request.Context(), domain.AuditEntry{
-		AdminID:   aid,
+		AdminID:   adminIDPtr(c),
 		Action:    "APPROVE_ACCOUNT_TRACKING",
-		Details:   map[string]any{"accountId": id},
+		Details:   map[string]any{"accountId": id, "actorAccountId": actorID},
 		IP:        clientIP(c),
 		UserAgent: userAgent(c),
 	})
@@ -316,7 +316,7 @@ func (h *AccountsHandler) AdminRejectTracking(c *gin.Context) {
 	h.auditSvc.LogAction(c.Request.Context(), domain.AuditEntry{
 		AdminID:   adminIDPtr(c),
 		Action:    "REJECT_ACCOUNT_TRACKING",
-		Details:   map[string]any{"accountId": id},
+		Details:   map[string]any{"accountId": id, "actorAccountId": accountIDFromContext(c)},
 		IP:        clientIP(c),
 		UserAgent: userAgent(c),
 	})
@@ -324,5 +324,46 @@ func (h *AccountsHandler) AdminRejectTracking(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "Solicitud de tracking rechazada",
+	})
+}
+
+type setAdminRoleRequest struct {
+	IsAdmin bool `json:"is_admin"`
+}
+
+func (h *AccountsHandler) AdminSetAdminRole(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "ID de cuenta inválido"})
+		return
+	}
+	var req setAdminRoleRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Datos inválidos"})
+		return
+	}
+	actorID := accountIDFromContext(c)
+	updated, err := h.accountSvc.SetAdminRole(c.Request.Context(), id, actorID, req.IsAdmin)
+	if err != nil {
+		respondError(c, err, "Error al actualizar rol de administrador")
+		return
+	}
+
+	h.auditSvc.LogAction(c.Request.Context(), domain.AuditEntry{
+		AdminID:   adminIDPtr(c),
+		Action:    "UPDATE_ACCOUNT_ADMIN_ROLE",
+		Details:   map[string]any{"accountId": id, "isAdmin": req.IsAdmin, "actorAccountId": actorID},
+		IP:        clientIP(c),
+		UserAgent: userAgent(c),
+	})
+
+	msg := "Rol de administrador otorgado"
+	if !req.IsAdmin {
+		msg = "Rol de administrador revocado"
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": msg,
+		"data":    updated,
 	})
 }

@@ -38,8 +38,6 @@ func main() {
 	switch cmd {
 	case "setup":
 		runSetup(ctx, c, args)
-	case "admin":
-		runAdmin(ctx, c, args)
 	case "user":
 		runUser(ctx, c, args)
 	case "tracker":
@@ -73,27 +71,11 @@ func main() {
 
 func runSetup(ctx context.Context, c *app.Container, args []string) {
 	fs := flag.NewFlagSet("setup", flag.ExitOnError)
-	adminUser := fs.String("admin-user", "", "Initial admin username")
-	adminPass := fs.String("admin-password", "", "Initial admin password")
 	usersCSV := fs.String("users", "", "Comma-separated Codeforces handles")
-	skipUsers := fs.Bool("skip-users", false, "Skip initial users creation")
 	_ = fs.Parse(args)
 
-	count, err := c.AdminService.CountAdmins(ctx)
-	exitIfErr(err)
-	if count == 0 {
-		if *adminUser == "" || *adminPass == "" {
-			fmt.Fprintln(os.Stderr, "No admins exist. Pass --admin-user and --admin-password.")
-			os.Exit(1)
-		}
-		admin, err := c.AdminService.CreateAdmin(ctx, *adminUser, *adminPass)
-		exitIfErr(err)
-		fmt.Printf("[OK] Admin '%s' created.\n", admin.Username)
-	} else {
-		fmt.Printf("[SKIP] %d admin(s) already exist.\n", count)
-	}
-
-	if *skipUsers || strings.TrimSpace(*usersCSV) == "" {
+	if strings.TrimSpace(*usersCSV) == "" {
+		fmt.Println("Nothing to seed. Pass --users=h1,h2 to add tracked Codeforces handles.")
 		return
 	}
 	for _, raw := range strings.Split(*usersCSV, ",") {
@@ -107,36 +89,6 @@ func runSetup(ctx context.Context, c *app.Container, args []string) {
 			continue
 		}
 		fmt.Printf("[OK] %s: %d submissions, streak %d\n", res.Handle, res.NewSubmissions, res.Streak)
-	}
-}
-
-func runAdmin(ctx context.Context, c *app.Container, args []string) {
-	if len(args) < 1 {
-		printUsage()
-		os.Exit(1)
-	}
-	sub := args[0]
-	fs := flag.NewFlagSet("admin "+sub, flag.ExitOnError)
-	username := fs.String("username", "", "Admin username")
-	password := fs.String("password", "", "Admin password")
-	_ = fs.Parse(args[1:])
-
-	switch sub {
-	case "create":
-		admin, err := c.AdminService.CreateAdmin(ctx, *username, *password)
-		exitIfErr(err)
-		fmt.Printf("[OK] Admin '%s' created (id=%d).\n", admin.Username, admin.ID)
-	case "delete":
-		ok, err := c.AdminService.DeleteAdmin(ctx, *username)
-		exitIfErr(err)
-		if !ok {
-			fmt.Fprintf(os.Stderr, "Admin '%s' not found.\n", *username)
-			os.Exit(1)
-		}
-		fmt.Printf("[OK] Admin '%s' deleted.\n", *username)
-	default:
-		printUsage()
-		os.Exit(1)
 	}
 }
 
@@ -220,9 +172,7 @@ func printUsage() {
 	fmt.Println(`TrackingCF CLI
 
 Usage:
-  trackingcf-cli setup --admin-user=admin --admin-password=secret [--users=h1,h2] [--skip-users]
-  trackingcf-cli admin create --username=<u> --password=<p>
-  trackingcf-cli admin delete --username=<u>
+  trackingcf-cli setup --users=h1,h2
   trackingcf-cli user create --handle=<h> [--leetcode=l] [--atcoder=a] [--codechef=c]
   trackingcf-cli user delete --handle=<h>
   trackingcf-cli user rename --handle=<old> --new-handle=<new>

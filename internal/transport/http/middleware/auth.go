@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -14,6 +15,8 @@ const (
 	ContextAccountIDKey       = "account_id"
 	ContextAccountUsernameKey = "account_username"
 )
+
+type AccountAdminChecker func(ctx context.Context, accountID int) (bool, error)
 
 func parseBearerClaims(c *gin.Context, jwtSecret string) (jwt.MapClaims, bool) {
 	authHeader := c.GetHeader("Authorization")
@@ -51,33 +54,63 @@ func parseBearerClaims(c *gin.Context, jwtSecret string) (jwt.MapClaims, bool) {
 	return claims, true
 }
 
-// AuthMiddleware protects /api/admin/* endpoints and rejects regular user tokens.
-func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
+// AuthMiddleware protects /api/admin/* endpoints.
+// It authorizes registered user accounts whose is_admin flag is verified live in PostgreSQL,
+// rejecting regular non-admin user tokens with 403 Forbidden.
+func AuthMiddleware(jwtSecret string, isAdminChecker AccountAdminChecker) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		claims, ok := parseBearerClaims(c, jwtSecret)
 		if !ok {
 			return
 		}
-		if role, hasRole := claims["role"].(string); hasRole && role != "admin" {
+
+		role, _ := claims["role"].(string)
+		switch role {
+		case "user":
+			idFloat, okID := claims["account_id"].(float64)
+			accountID := int(idFloat)
+			if !okID || accountID <= 0 || isAdminChecker == nil {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+					"success": false,
+					"error":   "Acceso denegado. Se requieren permisos de administrador.",
+				})
+				return
+			}
+			allowed, err := isAdminChecker(c.Request.Context(), accountID)
+			if err != nil || !allowed {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+					"success": false,
+					"error":   "Acceso denegado. Se requieren permisos de administrador.",
+				})
+				return
+			}
+			c.Set(ContextAccountIDKey, accountID)
+			if uname, ok := claims["username"].(string); ok {
+				c.Set(ContextAccountUsernameKey, uname)
+				c.Set(ContextAdminUsernameKey, uname)
+			}
+			c.Next()
+			return
+		case "admin":
+			if idFloat, ok := claims["id"].(float64); ok {
+				c.Set(ContextAdminIDKey, int(idFloat))
+			}
+			if uname, ok := claims["username"].(string); ok {
+				c.Set(ContextAdminUsernameKey, uname)
+			}
+			c.Next()
+			return
+		default:
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 				"success": false,
 				"error":   "Acceso denegado. Se requieren permisos de administrador.",
 			})
 			return
 		}
-
-		if idFloat, ok := claims["id"].(float64); ok {
-			c.Set(ContextAdminIDKey, int(idFloat))
-		}
-		if uname, ok := claims["username"].(string); ok {
-			c.Set(ContextAdminUsernameKey, uname)
-		}
-
-		c.Next()
 	}
 }
 
-// UserAuthMiddleware protects /api/account/* endpoints and requires role == "user".
+// UserAuthMiddleware protects /api/account/* and /api/chat/* endpoints and requires role == "user".
 func UserAuthMiddleware(jwtSecret string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		claims, ok := parseBearerClaims(c, jwtSecret)

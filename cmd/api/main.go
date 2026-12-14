@@ -39,8 +39,6 @@ func main() {
 	defer container.Close()
 	slog.Info("PostgreSQL connected successfully", "host", cfg.DBHost, "port", cfg.DBPort, "db", cfg.DBName)
 
-	container.AdminService.EnsureBootstrapAdmin(ctx, cfg.BootstrapAdminUser, cfg.BootstrapAdminPassword)
-
 	sched, err := scheduler.Start(
 		cfg.Location,
 		container.TrackerService,
@@ -67,7 +65,7 @@ func main() {
 		Accounts:      handler.NewAccountsHandler(container.AccountService, container.VerifService, container.AuditService),
 	}
 
-	router := httpTransport.NewRouter(cfg, handlers, container.AuditService)
+	router := httpTransport.NewRouter(cfg, handlers, container.AuditService, container.AccountRepo.IsAdminAccount)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,

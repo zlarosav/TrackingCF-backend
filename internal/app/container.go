@@ -19,6 +19,7 @@ type Container struct {
 	Config          *config.Config
 	Pool            *pgxpool.Pool
 	UserRepo        *repository.UserRepository
+	AccountRepo     *repository.AccountRepository
 	UserService     *service.UserService
 	SubService      *service.SubmissionService
 	StatsService    *service.StatsService
@@ -47,6 +48,7 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 	auditRepo := repository.NewAuditRepository(pool)
 	chatRepo := repository.NewChatRepository(pool)
 	adminRepo := repository.NewAdminRepository(pool)
+	_ = adminRepo
 	metaRepo := repository.NewMetadataRepository(pool)
 	accountRepo := repository.NewAccountRepository(pool)
 	verifRepo := repository.NewVerificationRepository(pool)
@@ -70,7 +72,7 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 		DailyUser:   cfg.ChatDailyLimitUser,
 		DailyGlobal: cfg.ChatDailyLimitGlobal,
 	})
-	adminSvc := service.NewAdminService(adminRepo, userRepo, metaRepo, cfClient, trackerSvc, cfg.JWTSecret, cfg.Location)
+	adminSvc := service.NewAdminService(accountRepo, userRepo, metaRepo, cfClient, trackerSvc, cfg.JWTSecret, cfg.Location)
 	accountSvc := service.NewAccountService(accountRepo, verifRepo, userRepo, adminSvc, cfg.JWTSecret)
 	verifSvc := service.NewVerificationService(accountRepo, verifRepo, cfClient, acClient, ccClient, lcClient)
 
@@ -78,6 +80,7 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 		Config:         cfg,
 		Pool:           pool,
 		UserRepo:       userRepo,
+		AccountRepo:    accountRepo,
 		UserService:    userSvc,
 		SubService:     subSvc,
 		StatsService:   statsSvc,

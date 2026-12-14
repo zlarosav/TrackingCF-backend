@@ -38,17 +38,13 @@ func (h *AdminHandler) Login(c *gin.Context) {
 		return
 	}
 
-	token, adminID, failReason, err := h.adminSvc.Login(c.Request.Context(), req.Username, req.Password)
+	token, accountID, failReason, err := h.adminSvc.Login(c.Request.Context(), req.Username, req.Password)
 	if err != nil {
 		if failReason != "" {
-			var aid *int
-			if adminID > 0 {
-				aid = &adminID
-			}
 			h.auditSvc.LogAction(c.Request.Context(), domain.AuditEntry{
-				AdminID:   aid,
+				AdminID:   nil,
 				Action:    "LOGIN_FAILED",
-				Details:   map[string]string{"username": req.Username, "reason": failReason},
+				Details:   map[string]any{"username": req.Username, "accountId": accountID, "reason": failReason},
 				IP:        clientIP(c),
 				UserAgent: userAgent(c),
 			})
@@ -60,9 +56,9 @@ func (h *AdminHandler) Login(c *gin.Context) {
 	}
 
 	h.auditSvc.LogAction(c.Request.Context(), domain.AuditEntry{
-		AdminID:   &adminID,
+		AdminID:   nil,
 		Action:    "LOGIN_SUCCESS",
-		Details:   map[string]string{"username": req.Username},
+		Details:   map[string]any{"username": req.Username, "accountId": accountID},
 		IP:        clientIP(c),
 		UserAgent: userAgent(c),
 	})

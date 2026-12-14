@@ -35,6 +35,10 @@ func ErrUnauthorized(code, msg string) *AppError {
 	return &AppError{StatusCode: http.StatusUnauthorized, Code: code, Message: msg}
 }
 
+func ErrForbidden(code, msg string) *AppError {
+	return &AppError{StatusCode: http.StatusForbidden, Code: code, Message: msg}
+}
+
 func ErrNotFound(code, msg string) *AppError {
 	return &AppError{StatusCode: http.StatusNotFound, Code: code, Message: msg}
 }

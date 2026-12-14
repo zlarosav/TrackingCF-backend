@@ -47,6 +47,7 @@ func (s *AccountService) signUserToken(acc *domain.Account) (string, error) {
 		"role":       "user",
 		"account_id": acc.ID,
 		"username":   acc.Username,
+		"is_admin":   acc.IsAdmin || strings.EqualFold(acc.Username, domain.PrimaryAdminUsername),
 		"exp":        time.Now().Add(7 * 24 * time.Hour).Unix(),
 		"iat":        time.Now().Unix(),
 	}
@@ -432,7 +433,7 @@ func (s *AccountService) ListAccountsForAdmin(ctx context.Context, statusFilter 
 
 // ApproveTracking manually activates tracking for a registered account whose Codeforces handle is verified.
 // If the Codeforces handle already exists in `users`, it links the existing record preserving all history.
-func (s *AccountService) ApproveTracking(ctx context.Context, accountID, adminID int) (*domain.AdminAccountItem, error) {
+func (s *AccountService) ApproveTracking(ctx context.Context, accountID int, approverAccountID *int) (*domain.AdminAccountItem, error) {
 	acc, err := s.accountRepo.FindByID(ctx, accountID)
 	if err != nil {
 		return nil, err
@@ -501,7 +502,7 @@ func (s *AccountService) ApproveTracking(ctx context.Context, accountID, adminID
 		trackedUserID = created.UserID
 	}
 
-	if err := s.accountRepo.ApproveTracking(ctx, accountID, trackedUserID, adminID); err != nil {
+	if err := s.accountRepo.ApproveTracking(ctx, accountID, trackedUserID, approverAccountID); err != nil {
 		return nil, err
 	}
 
@@ -525,4 +526,32 @@ func (s *AccountService) RejectTracking(ctx context.Context, accountID int) erro
 		return domain.ErrNotFound("ACCOUNT_NOT_FOUND", "Cuenta no encontrada")
 	}
 	return s.accountRepo.RejectTracking(ctx, accountID)
+}
+
+func (s *AccountService) SetAdminRole(ctx context.Context, targetAccountID, actorAccountID int, isAdmin bool) (*domain.AdminAccountItem, error) {
+	acc, err := s.accountRepo.FindByID(ctx, targetAccountID)
+	if err != nil {
+		return nil, err
+	}
+	if acc == nil {
+		return nil, domain.ErrNotFound("ACCOUNT_NOT_FOUND", "Cuenta no encontrada")
+	}
+	if !isAdmin && strings.EqualFold(acc.Username, domain.PrimaryAdminUsername) {
+		return nil, domain.ErrBadRequest("PRIMARY_ADMIN_PROTECTED", "No se puede quitar el rol de administrador a zlarosav.")
+	}
+	if !isAdmin && actorAccountID > 0 && targetAccountID == actorAccountID {
+		return nil, domain.ErrBadRequest("SELF_DEMOTE_FORBIDDEN", "No puedes quitarte el rol de administrador a ti mismo.")
+	}
+	if err := s.accountRepo.SetAdminRole(ctx, targetAccountID, isAdmin); err != nil {
+		return nil, err
+	}
+	items, err := s.accountRepo.ListAccountsForAdmin(ctx, "all")
+	if err == nil {
+		for i := range items {
+			if items[i].ID == targetAccountID {
+				return &items[i], nil
+			}
+		}
+	}
+	return nil, nil
 }

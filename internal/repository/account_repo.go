@@ -28,14 +28,15 @@ func (r *AccountRepository) Create(ctx context.Context, username, email, passwor
 	}
 	defer tx.Rollback(ctx)
 
+	isAdmin := strings.EqualFold(strings.TrimSpace(username), domain.PrimaryAdminUsername)
 	var acc domain.Account
 	err = tx.QueryRow(ctx, `
-		INSERT INTO accounts (username, email, password_hash)
-		VALUES ($1, $2, $3)
-		RETURNING id, username, email, password_hash, tracked_user_id, tracking_status,
+		INSERT INTO accounts (username, email, password_hash, is_admin)
+		VALUES ($1, $2, $3, $4)
+		RETURNING id, username, email, password_hash, is_admin, tracked_user_id, tracking_status,
 		          tracking_requested_at, tracking_approved_at, tracking_approved_by, created_at, updated_at
-	`, username, email, passwordHash).Scan(
-		&acc.ID, &acc.Username, &acc.Email, &acc.PasswordHash, &acc.TrackedUserID, &acc.TrackingStatus,
+	`, username, email, passwordHash, isAdmin).Scan(
+		&acc.ID, &acc.Username, &acc.Email, &acc.PasswordHash, &acc.IsAdmin, &acc.TrackedUserID, &acc.TrackingStatus,
 		&acc.TrackingRequestedAt, &acc.TrackingApprovedAt, &acc.TrackingApprovedBy, &acc.CreatedAt, &acc.UpdatedAt,
 	)
 	if err != nil {
@@ -64,7 +65,8 @@ func (r *AccountRepository) ExistsUsernameOrEmail(ctx context.Context, username,
 func (r *AccountRepository) FindByIdentifier(ctx context.Context, identifier string) (*domain.Account, error) {
 	var acc domain.Account
 	err := r.pool.QueryRow(ctx, `
-		SELECT a.id, a.username, a.email, a.password_hash, a.tracked_user_id, u.handle,
+		SELECT a.id, a.username, a.email, a.password_hash, (a.is_admin OR LOWER(a.username) = 'zlarosav'),
+		       a.tracked_user_id, u.handle,
 		       COALESCE(u.avatar_url, ucf.avatar_url),
 		       a.tracking_status, a.tracking_requested_at, a.tracking_approved_at, a.tracking_approved_by,
 		       a.created_at, a.updated_at
@@ -75,7 +77,7 @@ func (r *AccountRepository) FindByIdentifier(ctx context.Context, identifier str
 		WHERE LOWER(a.username) = LOWER($1) OR LOWER(a.email) = LOWER($1)
 		LIMIT 1
 	`, identifier).Scan(
-		&acc.ID, &acc.Username, &acc.Email, &acc.PasswordHash, &acc.TrackedUserID, &acc.TrackedHandle,
+		&acc.ID, &acc.Username, &acc.Email, &acc.PasswordHash, &acc.IsAdmin, &acc.TrackedUserID, &acc.TrackedHandle,
 		&acc.AvatarURL,
 		&acc.TrackingStatus, &acc.TrackingRequestedAt, &acc.TrackingApprovedAt, &acc.TrackingApprovedBy,
 		&acc.CreatedAt, &acc.UpdatedAt,
@@ -93,7 +95,8 @@ func (r *AccountRepository) FindByIdentifier(ctx context.Context, identifier str
 func (r *AccountRepository) FindByID(ctx context.Context, id int) (*domain.Account, error) {
 	var acc domain.Account
 	err := r.pool.QueryRow(ctx, `
-		SELECT a.id, a.username, a.email, a.password_hash, a.tracked_user_id, u.handle,
+		SELECT a.id, a.username, a.email, a.password_hash, (a.is_admin OR LOWER(a.username) = 'zlarosav'),
+		       a.tracked_user_id, u.handle,
 		       COALESCE(u.avatar_url, ucf.avatar_url),
 		       a.tracking_status, a.tracking_requested_at, a.tracking_approved_at, a.tracking_approved_by,
 		       a.created_at, a.updated_at
@@ -104,7 +107,7 @@ func (r *AccountRepository) FindByID(ctx context.Context, id int) (*domain.Accou
 		WHERE a.id = $1
 		LIMIT 1
 	`, id).Scan(
-		&acc.ID, &acc.Username, &acc.Email, &acc.PasswordHash, &acc.TrackedUserID, &acc.TrackedHandle,
+		&acc.ID, &acc.Username, &acc.Email, &acc.PasswordHash, &acc.IsAdmin, &acc.TrackedUserID, &acc.TrackedHandle,
 		&acc.AvatarURL,
 		&acc.TrackingStatus, &acc.TrackingRequestedAt, &acc.TrackingApprovedAt, &acc.TrackingApprovedBy,
 		&acc.CreatedAt, &acc.UpdatedAt,
@@ -122,7 +125,8 @@ func (r *AccountRepository) FindByID(ctx context.Context, id int) (*domain.Accou
 func (r *AccountRepository) FindByUsername(ctx context.Context, username string) (*domain.Account, error) {
 	var acc domain.Account
 	err := r.pool.QueryRow(ctx, `
-		SELECT a.id, a.username, a.email, a.password_hash, a.tracked_user_id, u.handle,
+		SELECT a.id, a.username, a.email, a.password_hash, (a.is_admin OR LOWER(a.username) = 'zlarosav'),
+		       a.tracked_user_id, u.handle,
 		       COALESCE(u.avatar_url, ucf.avatar_url),
 		       a.tracking_status, a.tracking_requested_at, a.tracking_approved_at, a.tracking_approved_by,
 		       a.created_at, a.updated_at
@@ -133,7 +137,7 @@ func (r *AccountRepository) FindByUsername(ctx context.Context, username string)
 		WHERE LOWER(a.username) = LOWER($1)
 		LIMIT 1
 	`, username).Scan(
-		&acc.ID, &acc.Username, &acc.Email, &acc.PasswordHash, &acc.TrackedUserID, &acc.TrackedHandle,
+		&acc.ID, &acc.Username, &acc.Email, &acc.PasswordHash, &acc.IsAdmin, &acc.TrackedUserID, &acc.TrackedHandle,
 		&acc.AvatarURL,
 		&acc.TrackingStatus, &acc.TrackingRequestedAt, &acc.TrackingApprovedAt, &acc.TrackingApprovedBy,
 		&acc.CreatedAt, &acc.UpdatedAt,
@@ -146,6 +150,28 @@ func (r *AccountRepository) FindByUsername(ctx context.Context, username string)
 	}
 	acc.AvatarURL = codeforces.NormalizeAvatarURLPtr(acc.AvatarURL)
 	return &acc, nil
+}
+
+func (r *AccountRepository) IsAdminAccount(ctx context.Context, accountID int) (bool, error) {
+	var ok bool
+	err := r.pool.QueryRow(ctx, `
+		SELECT (is_admin OR LOWER(username) = 'zlarosav')
+		FROM accounts
+		WHERE id = $1
+	`, accountID).Scan(&ok)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return ok, err
+}
+
+func (r *AccountRepository) SetAdminRole(ctx context.Context, accountID int, isAdmin bool) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE accounts
+		SET is_admin = $2
+		WHERE id = $1
+	`, accountID, isAdmin)
+	return err
 }
 
 func parseSocialLinksJSON(raw []byte) domain.SocialLinks {
@@ -322,7 +348,7 @@ func (r *AccountRepository) ResetTrackingStatusIfNotApproved(ctx context.Context
 	return err
 }
 
-func (r *AccountRepository) ApproveTracking(ctx context.Context, accountID, trackedUserID, adminID int) error {
+func (r *AccountRepository) ApproveTracking(ctx context.Context, accountID, trackedUserID int, approverAccountID *int) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE accounts
 		SET tracked_user_id = $2,
@@ -330,7 +356,7 @@ func (r *AccountRepository) ApproveTracking(ctx context.Context, accountID, trac
 		    tracking_approved_at = CURRENT_TIMESTAMP,
 		    tracking_approved_by = $3
 		WHERE id = $1
-	`, accountID, trackedUserID, adminID)
+	`, accountID, trackedUserID, approverAccountID)
 	return err
 }
 
@@ -345,7 +371,8 @@ func (r *AccountRepository) RejectTracking(ctx context.Context, accountID int) e
 
 func (r *AccountRepository) ListAccountsForAdmin(ctx context.Context, statusFilter string) ([]domain.AdminAccountItem, error) {
 	query := `
-		SELECT a.id, a.username, a.email, a.tracked_user_id, u.handle,
+		SELECT a.id, a.username, a.email, (a.is_admin OR LOWER(a.username) = 'zlarosav'),
+		       a.tracked_user_id, u.handle,
 		       a.tracking_status, a.tracking_requested_at, a.tracking_approved_at, a.created_at,
 		       p.first_name, p.last_name, p.bio, p.university, p.career, p.admission_year, p.graduation_year
 		FROM accounts a
@@ -380,7 +407,7 @@ func (r *AccountRepository) ListAccountsForAdmin(ctx context.Context, statusFilt
 	for rows.Next() {
 		var item domain.AdminAccountItem
 		if err := rows.Scan(
-			&item.ID, &item.Username, &item.Email, &item.TrackedUserID, &item.TrackedHandle,
+			&item.ID, &item.Username, &item.Email, &item.IsAdmin, &item.TrackedUserID, &item.TrackedHandle,
 			&item.TrackingStatus, &item.TrackingRequestedAt, &item.TrackingApprovedAt, &item.CreatedAt,
 			&item.Profile.FirstName, &item.Profile.LastName, &item.Profile.Bio,
 			&item.Profile.University, &item.Profile.Career, &item.Profile.AdmissionYear, &item.Profile.GraduationYear,

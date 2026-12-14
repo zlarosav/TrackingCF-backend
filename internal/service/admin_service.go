@@ -16,17 +16,17 @@ import (
 )
 
 type AdminService struct {
-	adminRepo  *repository.AdminRepository
-	userRepo   *repository.UserRepository
-	metaRepo   *repository.MetadataRepository
-	cfClient   *codeforces.Client
-	trackerSvc *TrackerService
-	jwtSecret  string
-	loc        *time.Location
+	accountRepo *repository.AccountRepository
+	userRepo    *repository.UserRepository
+	metaRepo    *repository.MetadataRepository
+	cfClient    *codeforces.Client
+	trackerSvc  *TrackerService
+	jwtSecret   string
+	loc         *time.Location
 }
 
 func NewAdminService(
-	adminRepo *repository.AdminRepository,
+	accountRepo *repository.AccountRepository,
 	userRepo *repository.UserRepository,
 	metaRepo *repository.MetadataRepository,
 	cfClient *codeforces.Client,
@@ -35,98 +35,47 @@ func NewAdminService(
 	loc *time.Location,
 ) *AdminService {
 	return &AdminService{
-		adminRepo:  adminRepo,
-		userRepo:   userRepo,
-		metaRepo:   metaRepo,
-		cfClient:   cfClient,
-		trackerSvc: trackerSvc,
-		jwtSecret:  jwtSecret,
-		loc:        loc,
+		accountRepo: accountRepo,
+		userRepo:    userRepo,
+		metaRepo:    metaRepo,
+		cfClient:    cfClient,
+		trackerSvc:  trackerSvc,
+		jwtSecret:   jwtSecret,
+		loc:         loc,
 	}
 }
 
-func (s *AdminService) Login(ctx context.Context, username, password string) (string, int, string, error) {
-	admin, err := s.adminRepo.FindByUsername(ctx, username)
+func (s *AdminService) Login(ctx context.Context, identifier, password string) (string, int, string, error) {
+	acc, err := s.accountRepo.FindByIdentifier(ctx, strings.TrimSpace(identifier))
 	if err != nil {
 		return "", 0, "", err
 	}
-	if admin == nil {
+	if acc == nil {
 		return "", 0, "user_not_found", domain.ErrUnauthorized("INVALID_CREDENTIALS", "Credenciales inválidas")
 	}
 
-	if err := bcrypt.CompareHashAndPassword([]byte(admin.PasswordHash), []byte(password)); err != nil {
-		return "", admin.ID, "wrong_password", domain.ErrUnauthorized("INVALID_CREDENTIALS", "Credenciales inválidas")
+	if err := bcrypt.CompareHashAndPassword([]byte(acc.PasswordHash), []byte(password)); err != nil {
+		return "", acc.ID, "wrong_password", domain.ErrUnauthorized("INVALID_CREDENTIALS", "Credenciales inválidas")
+	}
+
+	if !acc.IsAdmin && !strings.EqualFold(acc.Username, domain.PrimaryAdminUsername) {
+		return "", acc.ID, "not_admin", domain.ErrForbidden("NOT_ADMIN", "Esta cuenta no tiene permisos de administrador")
 	}
 
 	claims := jwt.MapClaims{
-		"role":     "admin",
-		"id":       admin.ID,
-		"username": admin.Username,
-		"exp":      time.Now().Add(24 * time.Hour).Unix(),
-		"iat":      time.Now().Unix(),
+		"role":       "user",
+		"account_id": acc.ID,
+		"username":   acc.Username,
+		"is_admin":   true,
+		"exp":        time.Now().Add(7 * 24 * time.Hour).Unix(),
+		"iat":        time.Now().Unix(),
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	signed, err := token.SignedString([]byte(s.jwtSecret))
 	if err != nil {
-		return "", admin.ID, "", err
+		return "", acc.ID, "", err
 	}
-	return signed, admin.ID, "", nil
-}
-
-func (s *AdminService) CountAdmins(ctx context.Context) (int, error) {
-	return s.adminRepo.Count(ctx)
-}
-
-func (s *AdminService) CreateAdmin(ctx context.Context, username, password string) (*domain.Admin, error) {
-	cleanUser := strings.TrimSpace(username)
-	if cleanUser == "" {
-		return nil, domain.ErrBadRequest("ADMIN_USERNAME_REQUIRED", "El usuario admin es requerido.")
-	}
-	if password == "" {
-		return nil, domain.ErrBadRequest("ADMIN_PASSWORD_REQUIRED", "La contraseña admin es requerida.")
-	}
-
-	existing, err := s.adminRepo.FindByUsername(ctx, cleanUser)
-	if err != nil {
-		return nil, err
-	}
-	if existing != nil {
-		return nil, domain.ErrConflict("ADMIN_EXISTS", fmt.Sprintf(`El administrador "%s" ya existe.`, cleanUser))
-	}
-
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), 10)
-	if err != nil {
-		return nil, err
-	}
-	id, err := s.adminRepo.Create(ctx, cleanUser, string(hash))
-	if err != nil {
-		return nil, err
-	}
-	return &domain.Admin{ID: id, Username: cleanUser}, nil
-}
-
-func (s *AdminService) DeleteAdmin(ctx context.Context, username string) (bool, error) {
-	return s.adminRepo.DeleteByUsername(ctx, strings.TrimSpace(username))
-}
-
-func (s *AdminService) EnsureBootstrapAdmin(ctx context.Context, username, password string) {
-	if strings.TrimSpace(username) == "" || password == "" {
-		return
-	}
-	count, err := s.adminRepo.Count(ctx)
-	if err != nil {
-		slog.Error("Bootstrap admin check failed", "error", err)
-		return
-	}
-	if count > 0 {
-		return
-	}
-	admin, err := s.CreateAdmin(ctx, username, password)
-	if err != nil {
-		slog.Error("Bootstrap admin creation failed", "error", err)
-		return
-	}
-	slog.Info("Bootstrap admin created", "username", admin.Username)
+	return signed, acc.ID, "", nil
 }
 
 func (s *AdminService) GetAtCoderFeatureFlag(ctx context.Context) (bool, error) {

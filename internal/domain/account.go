@@ -66,11 +66,14 @@ func SortHandlesForDisplay(handles []AccountHandle) []AccountHandle {
 	return out
 }
 
+const PrimaryAdminUsername = "zlarosav"
+
 type Account struct {
 	ID                  int        `json:"id"`
 	Username            string     `json:"username"`
 	Email               string     `json:"email"`
 	PasswordHash        string     `json:"-"`
+	IsAdmin             bool       `json:"is_admin"`
 	TrackedUserID       *int       `json:"tracked_user_id"`
 	TrackedHandle       *string    `json:"tracked_handle,omitempty"`
 	AvatarURL           *string    `json:"avatar_url,omitempty"`
@@ -184,6 +187,7 @@ type AdminAccountItem struct {
 	ID                  int             `json:"id"`
 	Username            string          `json:"username"`
 	Email               string          `json:"email"`
+	IsAdmin             bool            `json:"is_admin"`
 	TrackedUserID       *int            `json:"tracked_user_id"`
 	TrackedHandle       *string         `json:"tracked_handle"`
 	TrackingStatus      string          `json:"tracking_status"`

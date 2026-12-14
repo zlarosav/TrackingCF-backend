@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +30,9 @@ func newTestRouter() http.Handler {
 		Admin:         handler.NewAdminHandler(nil, nil, nil),
 		Accounts:      handler.NewAccountsHandler(nil, nil, nil),
 	}
-	return NewRouter(cfg, handlers, nil)
+	return NewRouter(cfg, handlers, nil, func(_ context.Context, accountID int) (bool, error) {
+		return accountID == 1, nil
+	})
 }
 
 func TestRouterBuildHealthAuthAndCORS(t *testing.T) {
