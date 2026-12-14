@@ -118,6 +118,8 @@ func NewRouter(cfg *config.Config, h Handlers, auditSvc *service.AuditService) *
 	notifications.DELETE("/banner", authMW, h.Notifications.DeleteBanner)
 
 	chat := audited.Group("/chat")
+	chat.Use(userAuthMW)
+	chat.GET("/quota", h.Chat.GetQuota)
 	chat.POST("/message", h.Chat.PostMessage)
 	chat.GET("/history/:sessionId", h.Chat.GetHistory)
 	chat.POST("/reset", h.Chat.Reset)

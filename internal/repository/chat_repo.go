@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zlarosav/trackingcf-backend/internal/domain"
 )
@@ -24,20 +25,30 @@ func (r *ChatRepository) InsertMessage(ctx context.Context, sessionID, handle, r
 }
 
 func (r *ChatRepository) GetHistory(ctx context.Context, sessionID string, limit int) ([]domain.ChatMessage, error) {
-	query := `
-		SELECT role, message, timestamp
-		FROM chat_messages
-		WHERE session_id = $1
-		ORDER BY timestamp ASC`
-
-	var args []any
-	args = append(args, sessionID)
+	var (
+		rows pgx.Rows
+		err  error
+	)
 	if limit > 0 {
-		query += " LIMIT $2"
-		args = append(args, limit)
+		rows, err = r.pool.Query(ctx, `
+			SELECT role, message, timestamp
+			FROM (
+				SELECT id, role, message, timestamp
+				FROM chat_messages
+				WHERE session_id = $1
+				ORDER BY timestamp DESC, id DESC
+				LIMIT $2
+			) recent
+			ORDER BY timestamp ASC, id ASC
+		`, sessionID, limit)
+	} else {
+		rows, err = r.pool.Query(ctx, `
+			SELECT role, message, timestamp
+			FROM chat_messages
+			WHERE session_id = $1
+			ORDER BY timestamp ASC, id ASC
+		`, sessionID)
 	}
-
-	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

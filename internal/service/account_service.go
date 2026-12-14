@@ -240,48 +240,92 @@ func (s *AccountService) DeleteHandle(ctx context.Context, accountID int, rawPla
 	return s.accountRepo.ListHandlesByAccount(ctx, accountID)
 }
 
-func (s *AccountService) GetPublicProfileByUsername(ctx context.Context, username string) (*domain.PublicAccountProfile, error) {
-	acc, err := s.accountRepo.FindByUsername(ctx, username)
+func (s *AccountService) GetPublicProfileByUsername(ctx context.Context, slug string) (*domain.PublicAccountProfile, error) {
+	acc, err := s.accountRepo.FindByUsername(ctx, slug)
 	if err != nil {
 		return nil, err
 	}
-	if acc == nil {
-		return nil, domain.ErrNotFound("PROFILE_NOT_FOUND", "Perfil no encontrado")
-	}
-	profile, err := s.accountRepo.GetProfile(ctx, acc.ID)
-	if err != nil {
-		return nil, err
-	}
-	handles, err := s.accountRepo.ListHandlesByAccount(ctx, acc.ID)
-	if err != nil {
-		return nil, err
+	if acc != nil {
+		profile, err := s.accountRepo.GetProfile(ctx, acc.ID)
+		if err != nil {
+			return nil, err
+		}
+		handles, err := s.accountRepo.ListHandlesByAccount(ctx, acc.ID)
+		if err != nil {
+			return nil, err
+		}
+
+		pub := &domain.PublicAccountProfile{
+			Username:       acc.Username,
+			HasAccount:     true,
+			AvatarURL:      acc.AvatarURL,
+			ShowPersonal:   profile.ShowPersonal,
+			ShowAcademic:   profile.ShowAcademic,
+			ShowHandles:    profile.ShowHandles,
+			TrackingStatus: acc.TrackingStatus,
+			TrackedHandle:  acc.TrackedHandle,
+			Handles:        make([]domain.AccountHandle, 0),
+			CreatedAt:      acc.CreatedAt,
+		}
+		if profile.ShowPersonal {
+			pub.FirstName = profile.FirstName
+			pub.LastName = profile.LastName
+			pub.Bio = profile.Bio
+		}
+		if profile.ShowAcademic {
+			pub.University = profile.University
+			pub.Career = profile.Career
+			pub.AdmissionYear = profile.AdmissionYear
+			pub.GraduationYear = profile.GraduationYear
+		}
+		if profile.ShowHandles {
+			pub.Handles = domain.SortHandlesForDisplay(handles)
+		}
+		return pub, nil
 	}
 
-	pub := &domain.PublicAccountProfile{
-		Username:       acc.Username,
-		ShowPersonal:   profile.ShowPersonal,
-		ShowAcademic:   profile.ShowAcademic,
-		ShowHandles:    profile.ShowHandles,
-		TrackingStatus: acc.TrackingStatus,
-		TrackedHandle:  acc.TrackedHandle,
-		Handles:        make([]domain.AccountHandle, 0),
-		CreatedAt:      acc.CreatedAt,
+	// Fallback: resolve by tracked Codeforces handle even when no account is linked yet.
+	u, err := s.userRepo.FindByHandle(ctx, slug)
+	if err != nil {
+		return nil, err
 	}
-	if profile.ShowPersonal {
-		pub.FirstName = profile.FirstName
-		pub.LastName = profile.LastName
-		pub.Bio = profile.Bio
+	if u == nil || !u.Enabled || u.IsHidden {
+		return nil, domain.ErrNotFound("PROFILE_NOT_FOUND", "Perfil no encontrado")
 	}
-	if profile.ShowAcademic {
-		pub.University = profile.University
-		pub.Career = profile.Career
-		pub.AdmissionYear = profile.AdmissionYear
-		pub.GraduationYear = profile.GraduationYear
+
+	// If this tracked user actually has a linked account, return that full account profile.
+	if linked, lErr := s.accountRepo.FindPublicProfileByTrackedUserID(ctx, u.ID); lErr == nil && linked != nil {
+		if linked.AvatarURL == nil {
+			linked.AvatarURL = u.AvatarURL
+		}
+		return linked, nil
 	}
-	if profile.ShowHandles {
-		pub.Handles = domain.SortHandlesForDisplay(handles)
+
+	// Synthetic public profile for tracked user without a registered account.
+	handles := make([]domain.AccountHandle, 0, 4)
+	handles = append(handles, domain.AccountHandle{Platform: "CODEFORCES", Handle: u.Handle, IsVerified: false})
+	if u.AtCoderHandle != nil && *u.AtCoderHandle != "" {
+		handles = append(handles, domain.AccountHandle{Platform: "ATCODER", Handle: *u.AtCoderHandle, IsVerified: false})
 	}
-	return pub, nil
+	if u.CodeChefHandle != nil && *u.CodeChefHandle != "" {
+		handles = append(handles, domain.AccountHandle{Platform: "CODECHEF", Handle: *u.CodeChefHandle, IsVerified: false})
+	}
+	if u.LeetCodeHandle != nil && *u.LeetCodeHandle != "" {
+		handles = append(handles, domain.AccountHandle{Platform: "LEETCODE", Handle: *u.LeetCodeHandle, IsVerified: false})
+	}
+	hCopy := u.Handle
+	return &domain.PublicAccountProfile{
+		Username:       u.Handle,
+		HasAccount:     false,
+		AvatarURL:      u.AvatarURL,
+		ShowPersonal:   false,
+		ShowAcademic:   false,
+		ShowHandles:    true,
+		TrackingStatus: "approved",
+		TrackedHandle:  &hCopy,
+		Handles:        domain.SortHandlesForDisplay(handles),
+		CreatedAt:      u.CreatedAt,
+	}, nil
 }
 
 func (s *AccountService) ListAccountsForAdmin(ctx context.Context, statusFilter string) ([]domain.AdminAccountItem, error) {

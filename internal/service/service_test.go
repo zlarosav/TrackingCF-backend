@@ -82,18 +82,50 @@ func TestCalculateStreakFromTimes_LimaTimezone(t *testing.T) {
 }
 
 func TestChatRateLimiter(t *testing.T) {
-	svc := NewChatService(nil, nil, nil, nil)
-	base := time.Now()
+	loc, _ := time.LoadLocation("America/Lima")
+	svc := NewChatService(nil, nil, nil, nil, nil, nil, loc, ChatLimits{
+		PerMinute:   3,
+		DailyUser:   5,
+		DailyGlobal: 6,
+	})
+	base := time.Date(2026, 12, 13, 10, 0, 0, 0, loc)
 
-	for i := 0; i < 10; i++ {
-		if !svc.CheckRateLimit("127.0.0.1_sess1", base.Add(time.Duration(i)*time.Second)) {
-			t.Fatalf("request %d should be allowed", i+1)
+	// 3 requests within 1 minute should pass
+	for i := 0; i < 3; i++ {
+		q, err := svc.ConsumeQuota(42, base.Add(time.Duration(i)*time.Second))
+		if err != nil {
+			t.Fatalf("request %d should be allowed: %v", i+1, err)
+		}
+		if q.Remaining != 5-(i+1) {
+			t.Fatalf("remaining = %d, want %d", q.Remaining, 5-(i+1))
 		}
 	}
-	if svc.CheckRateLimit("127.0.0.1_sess1", base.Add(15*time.Second)) {
-		t.Fatalf("11th request within 60s should be rejected")
+	// 4th within 60s should fail per-minute limit
+	if _, err := svc.ConsumeQuota(42, base.Add(15*time.Second)); err == nil {
+		t.Fatalf("4th request within 60s should be rejected")
 	}
-	if !svc.CheckRateLimit("127.0.0.1_sess1", base.Add(61*time.Second)) {
-		t.Fatalf("request after window expiration should be allowed")
+
+	// After 61s, requests 4 and 5 succeed, 6th hits per-user daily limit
+	for i := 0; i < 2; i++ {
+		if _, err := svc.ConsumeQuota(42, base.Add(time.Duration(65+i)*time.Second)); err != nil {
+			t.Fatalf("post-window request %d should be allowed: %v", i+4, err)
+		}
+	}
+	if _, err := svc.ConsumeQuota(42, base.Add(70*time.Second)); err == nil {
+		t.Fatalf("6th request same day should hit per-user daily limit")
+	}
+
+	// Different user can use remaining global quota (1 left), then hits global daily cap
+	if _, err := svc.ConsumeQuota(99, base.Add(71*time.Second)); err != nil {
+		t.Fatalf("second user should be allowed while global quota remains: %v", err)
+	}
+	if _, err := svc.ConsumeQuota(99, base.Add(72*time.Second)); err == nil {
+		t.Fatalf("should hit global daily cap")
+	}
+
+	// Next day resets daily counters cleanly
+	nextDay := base.Add(24 * time.Hour)
+	if q, err := svc.ConsumeQuota(42, nextDay); err != nil || q.Remaining != 4 {
+		t.Fatalf("next day should reset quota, got q=%+v err=%v", q, err)
 	}
 }

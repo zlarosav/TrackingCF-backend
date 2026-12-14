@@ -125,7 +125,7 @@ func (r *UserRepository) FindByHandle(ctx context.Context, handle string) (*doma
 		       current_streak, last_streak_date, rating_history,
 		       enabled, is_hidden, created_at, last_updated
 		FROM users
-		WHERE handle = $1
+		WHERE LOWER(handle) = LOWER($1)
 	`, handle).Scan(
 		&u.ID, &u.Handle, &u.LeetCodeHandle, &u.AtCoderHandle, &u.CodeChefHandle,
 		&u.AvatarURL, &u.Rating, &u.Rank, &u.LastSubmissionTime,

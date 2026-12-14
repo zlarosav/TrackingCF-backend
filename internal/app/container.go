@@ -55,7 +55,7 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 	acClient := atcoder.NewClient()
 	lcClient := leetcode.NewClient()
 	ccClient := codechef.NewClient()
-	geminiClient := gemini.NewClient(cfg.GeminiAPIKey)
+	geminiClient := gemini.NewClient(cfg.GeminiAPIKey, cfg.GeminiModel, cfg.GeminiFallbackModel)
 
 	statsSvc := service.NewStatsService(statsRepo, cfg.Timezone)
 	userSvc := service.NewUserService(userRepo, statsRepo, metaRepo, accountRepo, cfg.Location, cfg.Timezone)
@@ -65,7 +65,11 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 	contestSvc := service.NewContestService(contestRepo, metaRepo, cfClient, acClient, lcClient, ccClient, cfg.Location)
 	trackerSvc := service.NewTrackerService(userRepo, subRepo, contestRepo, metaRepo, statsSvc, notifSvc, cfClient, acClient, cfg.Location)
 	streakSvc := service.NewStreakService(userRepo, cfClient, cfg.Location)
-	chatSvc := service.NewChatService(chatRepo, userRepo, statsSvc, geminiClient)
+	chatSvc := service.NewChatService(chatRepo, userRepo, subRepo, accountRepo, statsSvc, geminiClient, cfg.Location, service.ChatLimits{
+		PerMinute:   cfg.ChatRateLimitPerMin,
+		DailyUser:   cfg.ChatDailyLimitUser,
+		DailyGlobal: cfg.ChatDailyLimitGlobal,
+	})
 	adminSvc := service.NewAdminService(adminRepo, userRepo, metaRepo, cfClient, trackerSvc, cfg.JWTSecret, cfg.Location)
 	accountSvc := service.NewAccountService(accountRepo, verifRepo, userRepo, adminSvc, cfg.JWTSecret)
 	verifSvc := service.NewVerificationService(accountRepo, verifRepo, cfClient, acClient, ccClient, lcClient)

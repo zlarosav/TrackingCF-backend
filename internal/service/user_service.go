@@ -48,14 +48,20 @@ func (s *UserService) GetLeaderboard(ctx context.Context, period string) ([]doma
 		return nil, "", err
 	}
 	var verifiedByUser map[int]map[string]bool
+	var usernameByUser map[int]string
 	if s.accountRepo != nil {
 		verifiedByUser, _ = s.accountRepo.GetVerifiedHandlesByTrackedUser(ctx)
+		usernameByUser, _ = s.accountRepo.GetAccountUsernamesByTrackedUser(ctx)
 	}
 	for i := range users {
 		users[i].StreakActive = IsStreakActive(users[i].LastStreakDate, users[i].CurrentStreak, now, s.loc)
 		if vMap, ok := verifiedByUser[users[i].ID]; ok {
 			users[i].CFVerified = vMap["CODEFORCES"]
 			users[i].VerifiedHandles = vMap
+		}
+		if uname, ok := usernameByUser[users[i].ID]; ok && uname != "" {
+			uCopy := uname
+			users[i].AccountUsername = &uCopy
 		}
 	}
 
@@ -139,14 +145,23 @@ func (s *UserService) GetUserCard(ctx context.Context, handle string) (*domain.U
 		}
 	}
 
+	var accUsername *string
+	if s.accountRepo != nil {
+		if pub, pErr := s.accountRepo.FindPublicProfileByTrackedUserID(ctx, u.ID); pErr == nil && pub != nil && pub.Username != "" {
+			uCopy := pub.Username
+			accUsername = &uCopy
+		}
+	}
+
 	return &domain.UserCard{
-		Handle:        u.Handle,
-		AvatarURL:     u.AvatarURL,
-		Rating:        u.Rating,
-		Rank:          u.Rank,
-		CurrentStreak: u.CurrentStreak,
-		StreakActive:  IsStreakActive(u.LastStreakDate, u.CurrentStreak, now, s.loc),
-		Last7Days:     last7Days,
+		Handle:          u.Handle,
+		AccountUsername: accUsername,
+		AvatarURL:       u.AvatarURL,
+		Rating:          u.Rating,
+		Rank:            u.Rank,
+		CurrentStreak:   u.CurrentStreak,
+		StreakActive:    IsStreakActive(u.LastStreakDate, u.CurrentStreak, now, s.loc),
+		Last7Days:       last7Days,
 	}, nil
 }
 

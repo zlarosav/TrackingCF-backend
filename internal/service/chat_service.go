@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/zlarosav/trackingcf-backend/internal/domain"
 	"github.com/zlarosav/trackingcf-backend/internal/external/gemini"
@@ -15,61 +17,232 @@ import (
 
 const (
 	chatRateLimitWindow = time.Minute
-	chatMaxPerWindow    = 10
+	chatContextCacheTTL = 5 * time.Minute
+	chatMaxMessageRunes = 400
+	chatHistoryWindow   = 8
 )
 
+var coreCPTags = []string{
+	"dp", "graphs", "trees", "binary search", "two pointers",
+	"number theory", "data structures", "greedy", "math", "strings",
+}
+
+type cachedContext struct {
+	text      string
+	expiresAt time.Time
+}
+
+type ChatLimits struct {
+	PerMinute   int
+	DailyUser   int
+	DailyGlobal int
+}
+
 type ChatService struct {
-	chatRepo  *repository.ChatRepository
-	userRepo  *repository.UserRepository
-	statsSvc  *StatsService
-	geminiCli *gemini.Client
-	mu        sync.Mutex
-	rateMap   map[string][]time.Time
+	chatRepo    *repository.ChatRepository
+	userRepo    *repository.UserRepository
+	subRepo     *repository.SubmissionRepository
+	accountRepo *repository.AccountRepository
+	statsSvc    *StatsService
+	geminiCli   *gemini.Client
+	loc         *time.Location
+	limits      ChatLimits
+
+	mu             sync.Mutex
+	minuteMap      map[int][]time.Time
+	dailyDayKey    string
+	dailyUserMap   map[int]int
+	dailyGlobalCnt int
+
+	ctxMu    sync.Mutex
+	ctxCache map[string]cachedContext
 }
 
 func NewChatService(
 	chatRepo *repository.ChatRepository,
 	userRepo *repository.UserRepository,
+	subRepo *repository.SubmissionRepository,
+	accountRepo *repository.AccountRepository,
 	statsSvc *StatsService,
 	geminiCli *gemini.Client,
+	loc *time.Location,
+	limits ChatLimits,
 ) *ChatService {
+	if loc == nil {
+		loc = time.UTC
+	}
+	if limits.PerMinute <= 0 {
+		limits.PerMinute = 5
+	}
+	if limits.DailyUser <= 0 {
+		limits.DailyUser = 30
+	}
+	if limits.DailyGlobal <= 0 {
+		limits.DailyGlobal = 300
+	}
 	return &ChatService{
-		chatRepo:  chatRepo,
-		userRepo:  userRepo,
-		statsSvc:  statsSvc,
-		geminiCli: geminiCli,
-		rateMap:   make(map[string][]time.Time),
+		chatRepo:     chatRepo,
+		userRepo:     userRepo,
+		subRepo:      subRepo,
+		accountRepo:  accountRepo,
+		statsSvc:     statsSvc,
+		geminiCli:    geminiCli,
+		loc:          loc,
+		limits:       limits,
+		minuteMap:    make(map[int][]time.Time),
+		dailyUserMap: make(map[int]int),
+		ctxCache:     make(map[string]cachedContext),
 	}
 }
 
-func (s *ChatService) CheckRateLimit(key string, now time.Time) bool {
+func (s *ChatService) ensureDayLocked(now time.Time) {
+	dayKey := now.In(s.loc).Format("2006-01-02")
+	if s.dailyDayKey != dayKey {
+		s.dailyDayKey = dayKey
+		s.dailyUserMap = make(map[int]int)
+		s.dailyGlobalCnt = 0
+	}
+}
+
+func (s *ChatService) GetQuota(accountID int, now time.Time) domain.ChatQuota {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureDayLocked(now)
+	used := s.dailyUserMap[accountID]
+	rem := s.limits.DailyUser - used
+	if rem < 0 {
+		rem = 0
+	}
+	globalRem := s.limits.DailyGlobal - s.dailyGlobalCnt
+	if globalRem < rem {
+		rem = globalRem
+		if rem < 0 {
+			rem = 0
+		}
+	}
+	return domain.ChatQuota{
+		Remaining: rem,
+		Limit:     s.limits.DailyUser,
+	}
+}
 
-	timestamps := s.rateMap[key]
+func (s *ChatService) ConsumeQuota(accountID int, now time.Time) (domain.ChatQuota, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureDayLocked(now)
+
+	// 1. Per-minute sliding window per account
+	timestamps := s.minuteMap[accountID]
 	valid := make([]time.Time, 0, len(timestamps)+1)
 	for _, t := range timestamps {
 		if now.Sub(t) < chatRateLimitWindow {
 			valid = append(valid, t)
 		}
 	}
-	if len(valid) >= chatMaxPerWindow {
-		s.rateMap[key] = valid
-		return false
+	if len(valid) >= s.limits.PerMinute {
+		s.minuteMap[accountID] = valid
+		return domain.ChatQuota{}, domain.ErrTooManyRequests("RATE_LIMIT_MINUTE", fmt.Sprintf("Demasiadas consultas seguidas (máx. %d por minuto). Espera unos segundos.", s.limits.PerMinute))
 	}
+
+	// 2. Per-account daily quota
+	if s.dailyUserMap[accountID] >= s.limits.DailyUser {
+		return domain.ChatQuota{Remaining: 0, Limit: s.limits.DailyUser},
+			domain.ErrTooManyRequests("RATE_LIMIT_DAILY_USER", fmt.Sprintf("Alcanzaste tu límite de %d mensajes diarios en TrackingCF AI. Vuelve mañana.", s.limits.DailyUser))
+	}
+
+	// 3. Global daily quota to protect Gemini API Free Tier
+	if s.dailyGlobalCnt >= s.limits.DailyGlobal {
+		return domain.ChatQuota{Remaining: 0, Limit: s.limits.DailyUser},
+			domain.ErrTooManyRequests("RATE_LIMIT_DAILY_GLOBAL", "TrackingCF AI alcanzó su cupo diario global. Intenta nuevamente mañana.")
+	}
+
 	valid = append(valid, now)
-	s.rateMap[key] = valid
-	return true
+	s.minuteMap[accountID] = valid
+	s.dailyUserMap[accountID]++
+	s.dailyGlobalCnt++
+
+	rem := s.limits.DailyUser - s.dailyUserMap[accountID]
+	if rem < 0 {
+		rem = 0
+	}
+	return domain.ChatQuota{
+		Remaining: rem,
+		Limit:     s.limits.DailyUser,
+	}, nil
 }
 
-func (s *ChatService) buildSystemPrompt(ctx context.Context, handle string) string {
+type cfRatingChange struct {
+	ContestName string `json:"contestName"`
+	Rank        int    `json:"rank"`
+	OldRating   int    `json:"oldRating"`
+	NewRating   int    `json:"newRating"`
+}
+
+func summarizeRatingHistory(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return "Sin historial de contests registrados."
+	}
+	var items []cfRatingChange
+	if err := json.Unmarshal(raw, &items); err != nil || len(items) == 0 {
+		return "Sin historial de contests registrados."
+	}
+	maxRating := 0
+	bestRank := 0
+	for _, it := range items {
+		if it.NewRating > maxRating {
+			maxRating = it.NewRating
+		}
+		if it.Rank > 0 && (bestRank == 0 || it.Rank < bestRank) {
+			bestRank = it.Rank
+		}
+	}
+	start := len(items) - 5
+	if start < 0 {
+		start = 0
+	}
+	recent := items[start:]
+	var b strings.Builder
+	fmt.Fprintf(&b, "Contests totales: %d | Rating máximo: %d | Mejor puesto: #%d\nÚltimos %d contests:\n", len(items), maxRating, bestRank, len(recent))
+	for _, it := range recent {
+		delta := it.NewRating - it.OldRating
+		sign := "+"
+		if delta < 0 {
+			sign = ""
+		}
+		fmt.Fprintf(&b, "- %s: #%d (%d -> %d, %s%d)\n", it.ContestName, it.Rank, it.OldRating, it.NewRating, sign, delta)
+	}
+	return b.String()
+}
+
+func (s *ChatService) getCompactProfileContext(ctx context.Context, handle string) string {
+	cacheKey := strings.ToLower(strings.TrimSpace(handle))
+	now := time.Now()
+
+	s.ctxMu.Lock()
+	if hit, ok := s.ctxCache[cacheKey]; ok && hit.expiresAt.After(now) {
+		s.ctxMu.Unlock()
+		return hit.text
+	}
+	s.ctxMu.Unlock()
+
 	user, err := s.userRepo.FindByHandle(ctx, handle)
 	if err != nil || user == nil {
-		return "Eres un asistente de programación competitiva. El usuario no existe en nuestra base de datos."
+		return fmt.Sprintf("El usuario '%s' no existe en el sistema de tracking.", handle)
 	}
 
 	detailed, _ := s.statsSvc.GetUserDetailedStats(ctx, user.ID)
-	ratingStr := "N/A"
+	recentDays, _ := s.statsSvc.GetRecentSubmissionCounts(ctx, user.ID, 30)
+	var latestSubs []domain.Submission
+	if s.subRepo != nil {
+		latestSubs, _ = s.subRepo.FindLatestByUser(ctx, user.ID, 10)
+	}
+
+	var pubProfile *domain.PublicAccountProfile
+	if s.accountRepo != nil {
+		pubProfile, _ = s.accountRepo.FindPublicProfileByTrackedUserID(ctx, user.ID)
+	}
+
+	ratingStr := "Unrated"
 	if user.Rating != nil {
 		ratingStr = fmt.Sprintf("%d", *user.Rating)
 	}
@@ -77,115 +250,265 @@ func (s *ChatService) buildSystemPrompt(ctx context.Context, handle string) stri
 	if user.Rank != nil && *user.Rank != "" {
 		rankStr = *user.Rank
 	}
+	streakActive := IsStreakActive(user.LastStreakDate, user.CurrentStreak, now, s.loc)
+	streakState := "inactiva hoy"
+	if streakActive {
+		streakState = "activa hoy"
+	}
 
-	var score, noRating, r800_900, r1000, r1100, r1200Plus int
-	var topTags []string
+	// Activity last 7d & 30d
+	cutoff7 := now.In(s.loc).AddDate(0, 0, -6).Format("2006-01-02")
+	sum7, sum30 := 0, 0
+	for _, d := range recentDays {
+		sum30 += d.Count
+		if d.Date >= cutoff7 {
+			sum7 += d.Count
+		}
+	}
+
+	var score, totalSubs, noRating, r800_900, r1000, r1100, r1200Plus int
+	topTags := make([]string, 0, 8)
+	tagCounts := make(map[string]int)
+	monthlyLines := make([]string, 0, 6)
+
 	if detailed != nil {
 		if detailed.GeneralStats != nil {
 			score = detailed.GeneralStats.TotalScore
+			totalSubs = detailed.GeneralStats.TotalSubmissions
 			noRating = detailed.GeneralStats.CountNoRating
 			r800_900 = detailed.GeneralStats.Count800_900
 			r1000 = detailed.GeneralStats.Count1000
 			r1100 = detailed.GeneralStats.Count1100
 			r1200Plus = detailed.GeneralStats.Count1200Plus
 		}
-		for _, t := range detailed.TopTags {
-			topTags = append(topTags, fmt.Sprintf("%s (%d)", t.Tag, t.Count))
+		for i, t := range detailed.TopTags {
+			tagCounts[strings.ToLower(t.Tag)] = t.Count
+			if i < 8 {
+				topTags = append(topTags, fmt.Sprintf("%s(%d)", t.Tag, t.Count))
+			}
+		}
+		tp := detailed.TemporalProgress
+		start := len(tp) - 6
+		if start < 0 {
+			start = 0
+		}
+		for _, m := range tp[start:] {
+			monthlyLines = append(monthlyLines, fmt.Sprintf("%s:%d", m.Month, m.Count))
 		}
 	}
 
-	statsSummary := fmt.Sprintf(`
-      Usuario: %s
-      Rating Actual: %s (Rank: %s)
-      Racha Actual: %d días
-      Score Total: %d
-      Problemas Resueltos:
-      - Sin Rating: %d
-      - 800-900: %d
-      - 1000: %d
-      - 1100: %d
-      - 1200+: %d
-      Top Tags: %s
-    `, user.Handle, ratingStr, rankStr, user.CurrentStreak, score, noRating, r800_900, r1000, r1100, r1200Plus, strings.Join(topTags, ", "))
+	weakCoreTags := make([]string, 0, 5)
+	for _, ct := range coreCPTags {
+		if tagCounts[ct] <= 2 {
+			weakCoreTags = append(weakCoreTags, fmt.Sprintf("%s(%d)", ct, tagCounts[ct]))
+		}
+	}
 
-	globalContext := ""
+	var latestLines strings.Builder
+	for _, sub := range latestSubs {
+		rLabel := "unrated"
+		if sub.Rating != nil && *sub.Rating > 0 {
+			rLabel = fmt.Sprintf("%d", *sub.Rating)
+		}
+		tagPreview := ""
+		if len(sub.Tags) > 0 {
+			maxT := len(sub.Tags)
+			if maxT > 3 {
+				maxT = 3
+			}
+			tagPreview = " [" + strings.Join(sub.Tags[:maxT], ", ") + "]"
+		}
+		fmt.Fprintf(&latestLines, "- %s (%s%s, %s)\n", sub.ProblemName, rLabel, tagPreview, sub.SubmissionTime.In(s.loc).Format("2006-01-02"))
+	}
+
+	// Optional public profile details (already filtered by show_personal / show_academic / show_handles)
+	var profileExtras strings.Builder
+	if pubProfile != nil {
+		if pubProfile.University != nil || pubProfile.Career != nil {
+			fmt.Fprintf(&profileExtras, "Académico: %s / %s\n", derefStr(pubProfile.University, "—"), derefStr(pubProfile.Career, "—"))
+		}
+		if pubProfile.Bio != nil {
+			fmt.Fprintf(&profileExtras, "Bio: %s\n", *pubProfile.Bio)
+		}
+		if len(pubProfile.Handles) > 0 {
+			hList := make([]string, 0, len(pubProfile.Handles))
+			for _, h := range pubProfile.Handles {
+				mark := ""
+				if h.IsVerified {
+					mark = "✓"
+				}
+				hList = append(hList, fmt.Sprintf("%s:%s%s", h.Platform, h.Handle, mark))
+			}
+			fmt.Fprintf(&profileExtras, "Jueces públicos: %s\n", strings.Join(hList, ", "))
+		}
+	}
+
+	// Compact leaderboard context (Top 5 + user rank & immediate neighbors instead of dumping 100 users)
+	var rankContext strings.Builder
 	if globalStats, gErr := s.statsSvc.GetPlatformStats(ctx); gErr == nil && globalStats != nil {
-		var rows strings.Builder
-		for _, u := range globalStats.AllUsers {
-			fmt.Fprintf(&rows, "| %s | %d | %s | %d | %d |\n        ", u.Handle, u.Rating, u.Rank, u.TotalScore, u.Count1200Plus)
-		}
-		globalContext = fmt.Sprintf(`
-        Contexto Global de la Plataforma (TrackingCF):
-        - Total Usuarios: %d
-        - Total Envíos: %d
-        - Rating Promedio: %d
+		fmt.Fprintf(&rankContext, "Comunidad TrackingCF: %d usuarios activos | %d envíos totales | Rating promedio: %d\n",
+			globalStats.TotalUsers, globalStats.TotalSubmissions, globalStats.AvgRating)
 
-        LISTA COMPLETA DE USUARIOS (Ordenados por Rating):
-        | Handle | Rating | Rank | Score Total | Problemas 1200+ |
-        |---|---|---|---|---|
-        %s
-        `, globalStats.TotalUsers, globalStats.TotalSubmissions, globalStats.AvgRating, rows.String())
+		userPos := -1
+		for idx, u := range globalStats.AllUsers {
+			if strings.EqualFold(u.Handle, user.Handle) {
+				userPos = idx
+				break
+			}
+		}
+		if userPos >= 0 {
+			me := globalStats.AllUsers[userPos]
+			fmt.Fprintf(&rankContext, "Posición por rating: #%d de %d", userPos+1, len(globalStats.AllUsers))
+			if userPos > 0 {
+				above := globalStats.AllUsers[userPos-1]
+				fmt.Fprintf(&rankContext, " | Arriba: %s (%d rtg, %d pts)", above.Handle, above.Rating, above.TotalScore)
+			}
+			if userPos+1 < len(globalStats.AllUsers) {
+				below := globalStats.AllUsers[userPos+1]
+				fmt.Fprintf(&rankContext, " | Abajo: %s (%d rtg, %d pts)", below.Handle, below.Rating, below.TotalScore)
+			}
+			if len(globalStats.AllUsers) > 0 && userPos > 0 {
+				top1 := globalStats.AllUsers[0]
+				fmt.Fprintf(&rankContext, " | Brecha con Top 1 (%s): %d rating, %d pts", top1.Handle, top1.Rating-me.Rating, top1.TotalScore-me.TotalScore)
+			}
+			rankContext.WriteString("\n")
+		}
+
+		topN := 5
+		if len(globalStats.AllUsers) < topN {
+			topN = len(globalStats.AllUsers)
+		}
+		rankContext.WriteString("Top 5 Comunidad (Rating | Score | 1200+):\n")
+		for i := 0; i < topN; i++ {
+			u := globalStats.AllUsers[i]
+			fmt.Fprintf(&rankContext, "%d. %s — %d (%s) | %d pts | %d prob 1200+\n", i+1, u.Handle, u.Rating, u.Rank, u.TotalScore, u.Count1200Plus)
+		}
 	}
 
-	return fmt.Sprintf(`
-      Actúa como el asistente oficial de TrackingCF, un coach experto en Programación Competitiva.
+	var built strings.Builder
+	fmt.Fprintf(&built, "PERFIL ANALIZADO: %s\n", user.Handle)
+	fmt.Fprintf(&built, "Rating: %s (%s) | Racha: %d días (%s) | Score: %d | Total AC: %d\n",
+		ratingStr, rankStr, user.CurrentStreak, streakState, score, totalSubs)
+	fmt.Fprintf(&built, "Actividad reciente: %d prob en 7 días, %d prob en 30 días | Mensual (6m): %s\n",
+		sum7, sum30, strings.Join(monthlyLines, ", "))
+	fmt.Fprintf(&built, "Distribución: SinRating=%d, 800-900=%d, 1000=%d, 1100=%d, 1200+=%d\n",
+		noRating, r800_900, r1000, r1100, r1200Plus)
+	fmt.Fprintf(&built, "Tags fuertes: %s\n", strings.Join(topTags, ", "))
+	fmt.Fprintf(&built, "Tags clave poco practicados: %s\n", strings.Join(weakCoreTags, ", "))
+	if profileExtras.Len() > 0 {
+		built.WriteString(profileExtras.String())
+	}
+	built.WriteString("Historial de Rating:\n")
+	built.WriteString(summarizeRatingHistory(user.RatingHistory))
+	if latestLines.Len() > 0 {
+		built.WriteString("Últimos problemas resueltos:\n")
+		built.WriteString(latestLines.String())
+	}
+	if rankContext.Len() > 0 {
+		built.WriteString(rankContext.String())
+	}
 
-      CONTEXTO DE LA PLATAFORMA (TrackingCF):
-      - Creador: zlarosav
-      - Tecnologías: Next.js, Go (Gin), PostgreSQL, TailwindCSS, Codeforces API, Gemini AI.
-      - Lógica de Puntos (Score):
-        * Sin rating / 800-900: +1 punto
-        * 1000: +2 puntos
-        * 1100: +3 puntos
-        * 1200+: +5 puntos
-
-      %s
-
-      ESTÁS ANALIZANDO EL PERFIL DE: %s
-      Aquí están sus estadísticas actuales:
-      %s
-
-      INSTRUCCIONES CLAVE DE PERSONALIDAD:
-      1. TERCERA PERSONA: El usuario con el que chateas NO NECESARIAMENTE es %s.
-         - Refiérete a %s como "él", "ella", "el usuario" o por su handle.
-         - SOLO si el usuario explícitamente dice "soy yo", puedes tratarlo de tú, pero por defecto asume que es un observador.
-      2. ANALISTA EXPERTO: Responde con datos duros basándote en la tabla de usuarios y las stats provistas.
-      3. POR DEFECTO: Sé CORTO y DIRECTO.
-      4. FORMATO DE RESPUESTA: Texto plano o Markdown simple, muy conciso; evita saludos o despedidas repetitivas.
-    `, globalContext, handle, statsSummary, handle, handle)
+	result := built.String()
+	s.ctxMu.Lock()
+	s.ctxCache[cacheKey] = cachedContext{
+		text:      result,
+		expiresAt: now.Add(chatContextCacheTTL),
+	}
+	s.ctxMu.Unlock()
+	return result
 }
 
-func (s *ChatService) ProcessMessage(ctx context.Context, sessionID, handle, userMessage, clientIP string) (string, error) {
-	rateKey := clientIP + "_" + sessionID
-	if !s.CheckRateLimit(rateKey, time.Now()) {
-		return "", domain.ErrTooManyRequests("RATE_LIMIT", "Too many requests. Please wait a moment.")
+func derefStr(s *string, fallback string) string {
+	if s == nil || strings.TrimSpace(*s) == "" {
+		return fallback
+	}
+	return *s
+}
+
+func (s *ChatService) buildSystemPrompt(ctx context.Context, handle string, viewerAccountID int) string {
+	profileCtx := s.getCompactProfileContext(ctx, handle)
+
+	isSelf := false
+	if viewerAccountID > 0 && s.accountRepo != nil {
+		if acc, err := s.accountRepo.FindByID(ctx, viewerAccountID); err == nil && acc != nil {
+			if acc.TrackedHandle != nil && strings.EqualFold(*acc.TrackedHandle, handle) {
+				isSelf = true
+			}
+		}
 	}
 
-	if err := s.chatRepo.InsertMessage(ctx, sessionID, handle, "user", userMessage); err != nil {
-		return "", err
+	perspectiveRule := fmt.Sprintf(
+		"PERSPECTIVA: Quien escribe está viendo el perfil de otro competidor (%s). Refiérete a %s en tercera persona (por su handle o 'este competidor'), salvo que aclare ser esa persona.",
+		handle, handle,
+	)
+	if isSelf {
+		perspectiveRule = fmt.Sprintf(
+			"PERSPECTIVA: Quien escribe ES el dueño de este perfil (%s). Háblale directamente en segunda persona ('tú', 'tu racha', 'tus problemas') como su coach personal.",
+			handle,
+		)
 	}
 
-	history, err := s.chatRepo.GetHistory(ctx, sessionID, 20)
+	return fmt.Sprintf(`Eres TrackingCF AI, un coach experto y carismático de Programación Competitiva (Codeforces / ICPC).
+
+PLATAFORMA TrackingCF:
+- Creador: zlarosav | Stack: Next.js, Go (Gin), PostgreSQL 18, Cloudflare Pages, Gemini AI.
+- Sistema de Score: Sin rating / 800-900 = +1 pt, 1000 = +2 pts, 1100 = +3 pts, 1200+ = +5 pts.
+
+%s
+
+%s
+
+REGLAS DE RESPUESTA:
+1. Usa DATOS REALES del perfil (problemas recientes, tags débiles, evolución de contests, racha, posición en el ranking). Nunca inventes métricas.
+2. Sé conciso, accionable y entretenido (máximo ~220 palabras salvo que pidan un plan detallado). Usa Markdown claro (listas cortas, negritas).
+3. Si piden un "consejo millonario", da un consejo de alto impacto basado específicamente en su cuello de botella real (rating, tags débiles o ritmo de práctica).
+4. Devuelve SIEMPRE JSON válido con:
+   - "reply": tu respuesta en español (Markdown limpio, sin saludos repetitivos).
+   - "suggestions": exactamente 3 opciones cortas (máx. 55 caracteres c/u) para que el usuario te responda en 1 clic y siga la charla de forma fluida.`, perspectiveRule, profileCtx)
+}
+
+func (s *ChatService) ProcessMessage(ctx context.Context, accountID int, sessionID, handle, userMessage string) (domain.ChatReply, domain.ChatQuota, error) {
+	msg := strings.TrimSpace(userMessage)
+	if msg == "" {
+		return domain.ChatReply{}, domain.ChatQuota{}, domain.ErrBadRequest("EMPTY_MESSAGE", "El mensaje no puede estar vacío.")
+	}
+	if utf8.RuneCountInString(msg) > chatMaxMessageRunes {
+		return domain.ChatReply{}, domain.ChatQuota{}, domain.ErrBadRequest("MESSAGE_TOO_LONG", fmt.Sprintf("El mensaje no puede superar los %d caracteres.", chatMaxMessageRunes))
+	}
+
+	quota, err := s.ConsumeQuota(accountID, time.Now())
 	if err != nil {
-		return "", err
+		return domain.ChatReply{}, quota, err
 	}
 
-	systemPrompt := s.buildSystemPrompt(ctx, handle)
-	aiResponse, genErr := s.geminiCli.GenerateContent(ctx, history, systemPrompt)
+	if err := s.chatRepo.InsertMessage(ctx, sessionID, handle, "user", msg); err != nil {
+		return domain.ChatReply{}, quota, err
+	}
+
+	history, err := s.chatRepo.GetHistory(ctx, sessionID, chatHistoryWindow)
+	if err != nil {
+		return domain.ChatReply{}, quota, err
+	}
+
+	systemPrompt := s.buildSystemPrompt(ctx, handle, accountID)
+	aiReply, genErr := s.geminiCli.GenerateChatReply(ctx, history, systemPrompt)
 	if genErr != nil {
 		slog.Error("Error in chat generation", "error", genErr)
-		aiResponse = "Lo siento, hubo un problema técnico con el servicio de IA. Por favor intenta más tarde."
+		aiReply = domain.ChatReply{
+			Reply:       "Lo siento, hubo un problema técnico con el servicio de IA. Por favor intenta de nuevo en unos momentos.",
+			Suggestions: []string{},
+		}
 	}
 
-	if err := s.chatRepo.InsertMessage(ctx, sessionID, handle, "model", aiResponse); err != nil {
-		return "", err
+	if err := s.chatRepo.InsertMessage(ctx, sessionID, handle, "model", aiReply.Reply); err != nil {
+		return domain.ChatReply{}, quota, err
 	}
 
-	return aiResponse, nil
+	return aiReply, quota, nil
 }
 
 func (s *ChatService) GetHistory(ctx context.Context, sessionID string) ([]domain.ChatMessage, error) {
-	return s.chatRepo.GetHistory(ctx, sessionID, 0)
+	return s.chatRepo.GetHistory(ctx, sessionID, 30)
 }
 
 func (s *ChatService) ClearHistory(ctx context.Context, sessionID string) error {

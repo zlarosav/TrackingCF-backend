@@ -2,34 +2,96 @@ package gemini
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
+	"sync"
 
 	"google.golang.org/genai"
+
 	"github.com/zlarosav/trackingcf-backend/internal/domain"
 )
 
-const defaultModel = "gemini-3-flash-preview"
+const (
+	DefaultPrimaryModel  = "gemini-3.5-flash-lite"
+	DefaultFallbackModel = "gemini-3.1-flash-lite"
+	maxOutputTokens      = 900
+)
 
 type Client struct {
-	apiKey string
+	apiKey        string
+	primaryModel  string
+	fallbackModel string
+
+	mu     sync.Mutex
+	sdkCli *genai.Client
 }
 
-func NewClient(apiKey string) *Client {
-	return &Client{apiKey: strings.TrimSpace(apiKey)}
-}
-
-func (c *Client) GenerateContent(ctx context.Context, history []domain.ChatMessage, systemInstruction string) (string, error) {
-	if c.apiKey == "" {
-		return "", errors.New("GEMINI_API_KEY not configured")
+func NewClient(apiKey, primaryModel, fallbackModel string) *Client {
+	pm := strings.TrimSpace(primaryModel)
+	if pm == "" {
+		pm = DefaultPrimaryModel
 	}
+	fm := strings.TrimSpace(fallbackModel)
+	if fm == "" {
+		fm = DefaultFallbackModel
+	}
+	return &Client{
+		apiKey:        strings.TrimSpace(apiKey),
+		primaryModel:  pm,
+		fallbackModel: fm,
+	}
+}
 
-	client, err := genai.NewClient(ctx, &genai.ClientConfig{
+func (c *Client) PrimaryModel() string {
+	return c.primaryModel
+}
+
+func (c *Client) getSDKClient(ctx context.Context) (*genai.Client, error) {
+	if c.apiKey == "" {
+		return nil, errors.New("GEMINI_API_KEY not configured")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sdkCli != nil {
+		return c.sdkCli, nil
+	}
+	cli, err := genai.NewClient(ctx, &genai.ClientConfig{
 		APIKey:  c.apiKey,
 		Backend: genai.BackendGeminiAPI,
 	})
 	if err != nil {
-		return "", err
+		return nil, err
+	}
+	c.sdkCli = cli
+	return cli, nil
+}
+
+func chatResponseSchema() *genai.Schema {
+	return &genai.Schema{
+		Type: genai.TypeObject,
+		Properties: map[string]*genai.Schema{
+			"reply": {
+				Type:        genai.TypeString,
+				Description: "Respuesta en español usando Markdown limpio y conciso.",
+			},
+			"suggestions": {
+				Type:        genai.TypeArray,
+				Description: "Exactamente 3 preguntas u opciones cortas (máximo 55 caracteres cada una) que el usuario puede pulsar para continuar la conversación.",
+				Items: &genai.Schema{
+					Type: genai.TypeString,
+				},
+			},
+		},
+		Required: []string{"reply", "suggestions"},
+	}
+}
+
+func (c *Client) GenerateChatReply(ctx context.Context, history []domain.ChatMessage, systemInstruction string) (domain.ChatReply, error) {
+	cli, err := c.getSDKClient(ctx)
+	if err != nil {
+		return domain.ChatReply{}, err
 	}
 
 	contents := make([]*genai.Content, 0, len(history))
@@ -45,22 +107,74 @@ func (c *Client) GenerateContent(ctx context.Context, history []domain.ChatMessa
 	cfg := &genai.GenerateContentConfig{
 		SystemInstruction: genai.NewContentFromText(systemInstruction, genai.RoleUser),
 		Temperature:       &temp,
-		MaxOutputTokens:   8192,
+		MaxOutputTokens:   maxOutputTokens,
+		ResponseMIMEType:  "application/json",
+		ResponseSchema:    chatResponseSchema(),
 	}
 
-	resp, err := client.Models.GenerateContent(ctx, defaultModel, contents, cfg)
-	if err != nil {
-		msg := strings.ToLower(err.Error())
-		if strings.Contains(msg, "429") || strings.Contains(msg, "quota") {
-			return "Lo siento, el servicio de IA está saturado en este momento. Por favor intenta de nuevo en unos minutos.", nil
-		}
-		return "", err
+	models := []string{c.primaryModel}
+	if c.fallbackModel != "" && c.fallbackModel != c.primaryModel {
+		models = append(models, c.fallbackModel)
 	}
 
-	if resp != nil {
-		if text := strings.TrimSpace(resp.Text()); text != "" {
-			return text, nil
+	var lastErr error
+	for idx, model := range models {
+		resp, callErr := cli.Models.GenerateContent(ctx, model, contents, cfg)
+		if callErr == nil && resp != nil {
+			raw := strings.TrimSpace(resp.Text())
+			if raw != "" {
+				return parseStructuredChatResponse(raw), nil
+			}
+		}
+		lastErr = callErr
+		if idx < len(models)-1 && callErr != nil {
+			slog.Warn("Gemini primary model failed, trying fallback", "primary", model, "fallback", models[idx+1], "error", callErr)
 		}
 	}
-	return "Lo siento, no pude generar una respuesta.", nil
+
+	if lastErr != nil {
+		msg := strings.ToLower(lastErr.Error())
+		if strings.Contains(msg, "429") || strings.Contains(msg, "quota") || strings.Contains(msg, "resource_exhausted") {
+			return domain.ChatReply{
+				Reply:       "El servicio de IA alcanzó su límite temporal de peticiones. Por favor intenta nuevamente en unos minutos.",
+				Suggestions: []string{},
+			}, nil
+		}
+		return domain.ChatReply{}, lastErr
+	}
+
+	return domain.ChatReply{
+		Reply:       "Lo siento, no pude generar una respuesta en este momento.",
+		Suggestions: []string{},
+	}, nil
+}
+
+func parseStructuredChatResponse(raw string) domain.ChatReply {
+	cleaned := strings.TrimSpace(raw)
+	if strings.HasPrefix(cleaned, "```") {
+		if firstNL := strings.IndexByte(cleaned, '\n'); firstNL >= 0 {
+			cleaned = cleaned[firstNL+1:]
+		}
+		cleaned = strings.TrimSuffix(strings.TrimSpace(cleaned), "```")
+		cleaned = strings.TrimSpace(cleaned)
+	}
+
+	var parsed domain.ChatReply
+	if err := json.Unmarshal([]byte(cleaned), &parsed); err == nil && strings.TrimSpace(parsed.Reply) != "" {
+		valid := make([]string, 0, 3)
+		for _, s := range parsed.Suggestions {
+			s = strings.TrimSpace(s)
+			if s != "" && len(valid) < 3 {
+				valid = append(valid, s)
+			}
+		}
+		parsed.Reply = strings.TrimSpace(parsed.Reply)
+		parsed.Suggestions = valid
+		return parsed
+	}
+
+	return domain.ChatReply{
+		Reply:       strings.TrimSpace(raw),
+		Suggestions: []string{},
+	}
 }

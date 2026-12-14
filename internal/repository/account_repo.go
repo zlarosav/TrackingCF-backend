@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zlarosav/trackingcf-backend/internal/domain"
+	"github.com/zlarosav/trackingcf-backend/internal/external/codeforces"
 )
 
 type AccountRepository struct {
@@ -63,14 +64,18 @@ func (r *AccountRepository) FindByIdentifier(ctx context.Context, identifier str
 	var acc domain.Account
 	err := r.pool.QueryRow(ctx, `
 		SELECT a.id, a.username, a.email, a.password_hash, a.tracked_user_id, u.handle,
+		       COALESCE(u.avatar_url, ucf.avatar_url),
 		       a.tracking_status, a.tracking_requested_at, a.tracking_approved_at, a.tracking_approved_by,
 		       a.created_at, a.updated_at
 		FROM accounts a
 		LEFT JOIN users u ON u.id = a.tracked_user_id
+		LEFT JOIN account_handles cfh ON cfh.account_id = a.id AND cfh.platform = 'CODEFORCES'
+		LEFT JOIN users ucf ON LOWER(ucf.handle) = LOWER(cfh.handle)
 		WHERE LOWER(a.username) = LOWER($1) OR LOWER(a.email) = LOWER($1)
 		LIMIT 1
 	`, identifier).Scan(
 		&acc.ID, &acc.Username, &acc.Email, &acc.PasswordHash, &acc.TrackedUserID, &acc.TrackedHandle,
+		&acc.AvatarURL,
 		&acc.TrackingStatus, &acc.TrackingRequestedAt, &acc.TrackingApprovedAt, &acc.TrackingApprovedBy,
 		&acc.CreatedAt, &acc.UpdatedAt,
 	)
@@ -80,6 +85,7 @@ func (r *AccountRepository) FindByIdentifier(ctx context.Context, identifier str
 	if err != nil {
 		return nil, err
 	}
+	acc.AvatarURL = codeforces.NormalizeAvatarURLPtr(acc.AvatarURL)
 	return &acc, nil
 }
 
@@ -87,13 +93,18 @@ func (r *AccountRepository) FindByID(ctx context.Context, id int) (*domain.Accou
 	var acc domain.Account
 	err := r.pool.QueryRow(ctx, `
 		SELECT a.id, a.username, a.email, a.password_hash, a.tracked_user_id, u.handle,
+		       COALESCE(u.avatar_url, ucf.avatar_url),
 		       a.tracking_status, a.tracking_requested_at, a.tracking_approved_at, a.tracking_approved_by,
 		       a.created_at, a.updated_at
 		FROM accounts a
 		LEFT JOIN users u ON u.id = a.tracked_user_id
+		LEFT JOIN account_handles cfh ON cfh.account_id = a.id AND cfh.platform = 'CODEFORCES'
+		LEFT JOIN users ucf ON LOWER(ucf.handle) = LOWER(cfh.handle)
 		WHERE a.id = $1
+		LIMIT 1
 	`, id).Scan(
 		&acc.ID, &acc.Username, &acc.Email, &acc.PasswordHash, &acc.TrackedUserID, &acc.TrackedHandle,
+		&acc.AvatarURL,
 		&acc.TrackingStatus, &acc.TrackingRequestedAt, &acc.TrackingApprovedAt, &acc.TrackingApprovedBy,
 		&acc.CreatedAt, &acc.UpdatedAt,
 	)
@@ -103,6 +114,7 @@ func (r *AccountRepository) FindByID(ctx context.Context, id int) (*domain.Accou
 	if err != nil {
 		return nil, err
 	}
+	acc.AvatarURL = codeforces.NormalizeAvatarURLPtr(acc.AvatarURL)
 	return &acc, nil
 }
 
@@ -110,13 +122,18 @@ func (r *AccountRepository) FindByUsername(ctx context.Context, username string)
 	var acc domain.Account
 	err := r.pool.QueryRow(ctx, `
 		SELECT a.id, a.username, a.email, a.password_hash, a.tracked_user_id, u.handle,
+		       COALESCE(u.avatar_url, ucf.avatar_url),
 		       a.tracking_status, a.tracking_requested_at, a.tracking_approved_at, a.tracking_approved_by,
 		       a.created_at, a.updated_at
 		FROM accounts a
 		LEFT JOIN users u ON u.id = a.tracked_user_id
+		LEFT JOIN account_handles cfh ON cfh.account_id = a.id AND cfh.platform = 'CODEFORCES'
+		LEFT JOIN users ucf ON LOWER(ucf.handle) = LOWER(cfh.handle)
 		WHERE LOWER(a.username) = LOWER($1)
+		LIMIT 1
 	`, username).Scan(
 		&acc.ID, &acc.Username, &acc.Email, &acc.PasswordHash, &acc.TrackedUserID, &acc.TrackedHandle,
+		&acc.AvatarURL,
 		&acc.TrackingStatus, &acc.TrackingRequestedAt, &acc.TrackingApprovedAt, &acc.TrackingApprovedBy,
 		&acc.CreatedAt, &acc.UpdatedAt,
 	)
@@ -126,6 +143,7 @@ func (r *AccountRepository) FindByUsername(ctx context.Context, username string)
 	if err != nil {
 		return nil, err
 	}
+	acc.AvatarURL = codeforces.NormalizeAvatarURLPtr(acc.AvatarURL)
 	return &acc, nil
 }
 
@@ -384,7 +402,7 @@ func (r *AccountRepository) FindPublicProfileByTrackedUserID(ctx context.Context
 	var accID int
 	var pub domain.PublicAccountProfile
 	err := r.pool.QueryRow(ctx, `
-		SELECT a.id, a.username, a.tracking_status, u.handle, a.created_at,
+		SELECT a.id, a.username, a.tracking_status, u.handle, u.avatar_url, a.created_at,
 		       p.first_name, p.last_name, p.bio, p.university, p.career, p.admission_year, p.graduation_year,
 		       COALESCE(p.show_personal, TRUE), COALESCE(p.show_academic, TRUE), COALESCE(p.show_handles, TRUE)
 		FROM accounts a
@@ -393,7 +411,7 @@ func (r *AccountRepository) FindPublicProfileByTrackedUserID(ctx context.Context
 		WHERE a.tracked_user_id = $1
 		LIMIT 1
 	`, trackedUserID).Scan(
-		&accID, &pub.Username, &pub.TrackingStatus, &pub.TrackedHandle, &pub.CreatedAt,
+		&accID, &pub.Username, &pub.TrackingStatus, &pub.TrackedHandle, &pub.AvatarURL, &pub.CreatedAt,
 		&pub.FirstName, &pub.LastName, &pub.Bio, &pub.University, &pub.Career, &pub.AdmissionYear, &pub.GraduationYear,
 		&pub.ShowPersonal, &pub.ShowAcademic, &pub.ShowHandles,
 	)
@@ -403,6 +421,8 @@ func (r *AccountRepository) FindPublicProfileByTrackedUserID(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
+	pub.HasAccount = true
+	pub.AvatarURL = codeforces.NormalizeAvatarURLPtr(pub.AvatarURL)
 	if !pub.ShowPersonal {
 		pub.FirstName = nil
 		pub.LastName = nil
@@ -450,6 +470,30 @@ func (r *AccountRepository) GetVerifiedHandlesByTrackedUser(ctx context.Context)
 			res[userID] = make(map[string]bool)
 		}
 		res[userID][strings.ToUpper(platform)] = true
+	}
+	return res, rows.Err()
+}
+
+// GetAccountUsernamesByTrackedUser returns map[trackedUserID]username for accounts linked to tracked users.
+func (r *AccountRepository) GetAccountUsernamesByTrackedUser(ctx context.Context) (map[int]string, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT tracked_user_id, username
+		FROM accounts
+		WHERE tracked_user_id IS NOT NULL
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	res := make(map[int]string)
+	for rows.Next() {
+		var userID int
+		var uname string
+		if err := rows.Scan(&userID, &uname); err != nil {
+			return nil, err
+		}
+		res[userID] = uname
 	}
 	return res, rows.Err()
 }

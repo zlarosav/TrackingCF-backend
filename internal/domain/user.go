@@ -37,6 +37,7 @@ type User struct {
 type LeaderboardUser struct {
 	ID               int             `json:"id"`
 	Handle           string          `json:"handle"`
+	AccountUsername  *string         `json:"account_username,omitempty"`
 	AvatarURL        *string         `json:"avatar_url"`
 	Rating           *int            `json:"rating"`
 	Rank             *string         `json:"rank"`
@@ -56,8 +57,9 @@ type LeaderboardUser struct {
 }
 
 type UserCard struct {
-	Handle        string       `json:"handle"`
-	AvatarURL     *string      `json:"avatar_url"`
+	Handle          string       `json:"handle"`
+	AccountUsername *string      `json:"account_username,omitempty"`
+	AvatarURL       *string      `json:"avatar_url"`
 	Rating        *int         `json:"rating"`
 	Rank          *string      `json:"rank"`
 	CurrentStreak int          `json:"current_streak"`

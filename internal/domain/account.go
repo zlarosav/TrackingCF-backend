@@ -73,6 +73,7 @@ type Account struct {
 	PasswordHash        string     `json:"-"`
 	TrackedUserID       *int       `json:"tracked_user_id"`
 	TrackedHandle       *string    `json:"tracked_handle,omitempty"`
+	AvatarURL           *string    `json:"avatar_url,omitempty"`
 	TrackingStatus      string     `json:"tracking_status"`
 	TrackingRequestedAt *time.Time `json:"tracking_requested_at"`
 	TrackingApprovedAt  *time.Time `json:"tracking_approved_at"`
@@ -139,6 +140,8 @@ type AccountMeResponse struct {
 
 type PublicAccountProfile struct {
 	Username       string          `json:"username"`
+	HasAccount     bool            `json:"has_account"`
+	AvatarURL      *string         `json:"avatar_url,omitempty"`
 	FirstName      *string         `json:"first_name"`
 	LastName       *string         `json:"last_name"`
 	Bio            *string         `json:"bio"`

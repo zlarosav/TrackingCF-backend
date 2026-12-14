@@ -25,6 +25,11 @@ type Config struct {
 	JWTSecret              string
 	JWTSecretIsDefault     bool
 	GeminiAPIKey           string
+	GeminiModel            string
+	GeminiFallbackModel    string
+	ChatRateLimitPerMin    int
+	ChatDailyLimitUser     int
+	ChatDailyLimitGlobal   int
 	Timezone               string
 	Location               *time.Location
 	FrontendURL            string
@@ -94,6 +99,11 @@ func Load(envFiles ...string) (*Config, error) {
 		JWTSecret:              jwtSecret,
 		JWTSecretIsDefault:     jwtIsDefault,
 		GeminiAPIKey:           getEnv("GEMINI_API_KEY", ""),
+		GeminiModel:            getEnv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+		GeminiFallbackModel:    getEnv("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite"),
+		ChatRateLimitPerMin:    getEnvInt("CHAT_RATE_LIMIT_PER_MIN", 5),
+		ChatDailyLimitUser:     getEnvInt("CHAT_DAILY_LIMIT_USER", 30),
+		ChatDailyLimitGlobal:   getEnvInt("CHAT_DAILY_LIMIT_GLOBAL", 300),
 		Timezone:               tz,
 		Location:               loc,
 		FrontendURL:            frontendURL,
