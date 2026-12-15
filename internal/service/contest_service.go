@@ -107,7 +107,7 @@ func (s *ContestService) UpdateContests(ctx context.Context) (int, error) {
 	}
 
 	// 5. Update metadata
-	nowUTC := time.Now().UTC().Format("2006-01-02 15:04:05")
+	nowUTC := time.Now().UTC().Format(time.RFC3339)
 	if err := s.metaRepo.Upsert(ctx, "last_contest_update", nowUTC); err != nil {
 		slog.Error("Error updating last_contest_update", "error", err)
 	}
@@ -126,10 +126,26 @@ func (s *ContestService) GetUpcomingContests(ctx context.Context) ([]domain.Cont
 	var lastUpdated *string
 	if err == nil {
 		if v := meta["last_contest_update"]; v != "" {
-			lastUpdated = &v
+			lastUpdated = normalizeTimestampRFC3339(v)
 		}
 	}
 	return contests, lastUpdated, nil
+}
+
+func normalizeTimestampRFC3339(raw string) *string {
+	layouts := []string{
+		time.RFC3339,
+		time.RFC3339Nano,
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04:05Z07:00",
+	}
+	for _, layout := range layouts {
+		if parsed, err := time.Parse(layout, raw); err == nil {
+			iso := parsed.UTC().Format(time.RFC3339)
+			return &iso
+		}
+	}
+	return nil
 }
 
 func (s *ContestService) GetUpcomingContestsWithin(ctx context.Context, window time.Duration) ([]domain.Contest, error) {

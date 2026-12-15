@@ -201,7 +201,7 @@ func (s *TrackerService) trackUserInternal(ctx context.Context, handle string, p
 				s.notifSvc.CreateNotification(
 					ctx,
 					"RANK_UP",
-					fmt.Sprintf("🚀 %s ha alcanzado un nuevo rango: %s!", handle, cfInfo.Rank),
+					fmt.Sprintf("%s ha alcanzado un nuevo rango: %s!", handle, cfInfo.Rank),
 					&rel,
 					nil,
 					24,

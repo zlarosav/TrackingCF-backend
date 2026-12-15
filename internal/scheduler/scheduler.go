@@ -116,7 +116,7 @@ func Start(
 			notifSvc.CreateNotification(
 				ctx,
 				"CONTEST",
-				fmt.Sprintf("🏆 %s comienza hoy a las %s", contest.Name, startStr),
+				fmt.Sprintf("%s comienza hoy a las %s", contest.Name, startStr),
 				&rel,
 				nil,
 				24,
