@@ -72,6 +72,7 @@ func chatResponseSchema() *genai.Schema {
 	return &genai.Schema{
 		Type: genai.TypeObject,
 		Properties: map[string]*genai.Schema{
+			"ownProfileRequested": {Type: genai.TypeBoolean, Description: "True solo si quien escribe pide analizar su propia cuenta en vez del perfil visitado, o comparar ambos. Pedir un ejercicio sin solicitar datos personales no cuenta."},
 			"practice": {
 				Type: genai.TypeObject, Description: "Solo si pide ejercicios concretos. Hereda filtros en continuaciones. Cero indica límite no solicitado.",
 				Properties: map[string]*genai.Schema{
@@ -173,7 +174,7 @@ func parseStructuredChatResponse(raw string) domain.ChatReply {
 	}
 
 	var parsed domain.ChatReply
-	if err := json.Unmarshal([]byte(cleaned), &parsed); err == nil && (strings.TrimSpace(parsed.Reply) != "" || parsed.Practice != nil || len(parsed.Resources) > 0) {
+	if err := json.Unmarshal([]byte(cleaned), &parsed); err == nil && (parsed.OwnProfileRequested || strings.TrimSpace(parsed.Reply) != "" || parsed.Practice != nil || len(parsed.Resources) > 0) {
 		valid := make([]string, 0, 3)
 		for _, s := range parsed.Suggestions {
 			s = strings.TrimSpace(s)

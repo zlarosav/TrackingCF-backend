@@ -9,10 +9,11 @@ type ChatMessage struct {
 }
 
 type ChatReply struct {
-	Reply       string           `json:"reply"`
-	Suggestions []string         `json:"suggestions"`
-	Practice    *PracticeRequest `json:"practice,omitempty"`
-	Resources   []string         `json:"resources,omitempty"`
+	OwnProfileRequested bool             `json:"ownProfileRequested,omitempty"`
+	Reply               string           `json:"reply"`
+	Suggestions         []string         `json:"suggestions"`
+	Practice            *PracticeRequest `json:"practice,omitempty"`
+	Resources           []string         `json:"resources,omitempty"`
 }
 
 type PracticeRequest struct {

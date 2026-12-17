@@ -3,6 +3,9 @@ package gemini
 import "testing"
 
 func TestParseStructuredChatResponse(t *testing.T) {
+	if got := parseStructuredChatResponse(`{"ownProfileRequested":true}`); !got.OwnProfileRequested {
+		t.Fatal("missing own profile redirect")
+	}
 	explicit := parseStructuredChatResponse(`{"practice":{"includeResources":true},"resources":["cp"]}`)
 	if explicit.Practice == nil || !explicit.Practice.IncludeResources {
 		t.Fatal(explicit)

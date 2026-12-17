@@ -195,7 +195,7 @@ func selectProblems(catalog []cf.CFProblem, subs []domain.Submission, history []
 		if dist < 0 {
 			dist = -dist
 		}
-		card := problemCard{id, p.Name, *p.Rating, p.Tags, "https://codeforces.com/problemset/problem/" + id}
+		card := problemCard{ID: id, Name: p.Name, Rating: *p.Rating, Tags: p.Tags, URL: "https://codeforces.com/problemset/problem/" + id}
 		candidates = append(candidates, candidate{card, rank, dist})
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
@@ -212,15 +212,17 @@ func selectProblems(catalog []cf.CFProblem, subs []domain.Submission, history []
 	return result
 }
 
-func (s *ChatService) recommend(ctx context.Context, handle string, history []domain.ChatMessage, req domain.PracticeRequest) string {
+const generalPracticeIntro = "Sin tracking vinculado, todavía no puedo comprobar si ya resolviste estos ejercicios."
+
+func (s *ChatService) recommend(ctx context.Context, user *domain.User, history []domain.ChatMessage, req domain.PracticeRequest) string {
 	const unavailable = "No pude verificar el catálogo y los problemas resueltos en TrackingCF. Inténtalo de nuevo en unos minutos."
-	user, err := s.userRepo.FindByHandle(ctx, handle)
-	if err != nil || user == nil {
-		return unavailable
-	}
 	catalog, err := s.catalog.get(ctx)
 	if err != nil {
 		return unavailable
+	}
+	if user == nil {
+		cards := selectProblems(catalog, nil, history, req, 0, time.Now())
+		return formatProblems("", cards, req.Count)
 	}
 	subs, err := s.subRepo.PracticeHistory(ctx, user.ID)
 	if err != nil {
@@ -236,10 +238,12 @@ func (s *ChatService) recommend(ctx context.Context, handle string, history []do
 
 func formatProblems(handle string, cards []problemCard, count int) string {
 	if len(cards) == 0 {
-		return "No encontré problemas pendientes con esos filtros. ¿Quieres ampliar el rango de rating o cambiar las etiquetas?"
+		return "No encontré problemas con esos filtros. ¿Quieres ampliar el rango de rating o cambiar las etiquetas?"
 	}
 	var b strings.Builder
-	if len(cards) == 1 {
+	if handle == "" {
+		b.WriteString(generalPracticeIntro)
+	} else if len(cards) == 1 {
 		fmt.Fprintf(&b, "Para **%s**, recomiendo este problema.", handle)
 	} else {
 		fmt.Fprintf(&b, "Para **%s**, recomiendo estos %d problemas.", handle, len(cards))

@@ -3,6 +3,7 @@ package handler
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -38,7 +39,7 @@ func (h *ChatHandler) GetQuota(c *gin.Context) {
 func (h *ChatHandler) PostMessage(c *gin.Context) {
 	accountID := accountIDFromContext(c)
 	var req chatMessageRequest
-	if err := c.ShouldBindJSON(&req); err != nil || req.SessionID == "" || req.Handle == "" || req.Message == "" {
+	if err := c.ShouldBindJSON(&req); err != nil || req.SessionID == "" || req.Message == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Faltan campos requeridos"})
 		return
 	}
@@ -78,7 +79,11 @@ func (h *ChatHandler) PostMessage(c *gin.Context) {
 func (h *ChatHandler) GetHistory(c *gin.Context) {
 	accountID := accountIDFromContext(c)
 	sessionID := c.Param("sessionId")
-	history, err := h.chatSvc.GetHistory(c.Request.Context(), sessionID)
+	var handle *string
+	if h, ok := c.GetQuery("handle"); ok {
+		handle = &h
+	}
+	history, err := h.chatSvc.GetHistory(c.Request.Context(), accountID, sessionID, handle)
 	if err != nil {
 		respondError(c, err, err.Error())
 		return
@@ -92,14 +97,15 @@ func (h *ChatHandler) GetHistory(c *gin.Context) {
 }
 
 type chatResetRequest struct {
-	SessionID string `json:"sessionId"`
+	SessionID string  `json:"sessionId"`
+	Handle    *string `json:"handle"`
 }
 
 func (h *ChatHandler) Reset(c *gin.Context) {
 	var req chatResetRequest
 	_ = c.ShouldBindJSON(&req)
 	if req.SessionID != "" {
-		if err := h.chatSvc.ClearHistory(c.Request.Context(), req.SessionID); err != nil {
+		if err := h.chatSvc.ClearHistory(c.Request.Context(), accountIDFromContext(c), req.SessionID, req.Handle); err != nil {
 			respondError(c, err, err.Error())
 			return
 		}
@@ -109,6 +115,6 @@ func (h *ChatHandler) Reset(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success":      true,
 		"message":      "Historial del chat reiniciado",
-		"newSessionId": hex.EncodeToString(buf),
+		"newSessionId": fmt.Sprintf("%d_%s", accountIDFromContext(c), hex.EncodeToString(buf)),
 	})
 }

@@ -24,7 +24,16 @@ func (r *ChatRepository) InsertMessage(ctx context.Context, sessionID, handle, r
 	return err
 }
 
-func (r *ChatRepository) GetHistory(ctx context.Context, sessionID string, limit int) ([]domain.ChatMessage, error) {
+func (r *ChatRepository) LegacySessionOwner(ctx context.Context, sessionID string, accountID int) (bool, error) {
+	var ok bool
+	err := r.pool.QueryRow(ctx, `SELECT COALESCE((
+		SELECT details->>'accountId' = ($2::int)::text FROM audit_logs
+		WHERE action='CHAT_QUERY' AND details->>'sessionId'=$1 ORDER BY id LIMIT 1
+	), FALSE)`, sessionID, accountID).Scan(&ok)
+	return ok, err
+}
+
+func (r *ChatRepository) GetHistory(ctx context.Context, sessionID string, handle *string, limit int) ([]domain.ChatMessage, error) {
 	var (
 		rows pgx.Rows
 		err  error
@@ -36,18 +45,20 @@ func (r *ChatRepository) GetHistory(ctx context.Context, sessionID string, limit
 				SELECT id, role, message, timestamp
 				FROM chat_messages
 				WHERE session_id = $1
+				  AND ($3::text IS NULL OR LOWER(user_handle)=LOWER($3))
 				ORDER BY timestamp DESC, id DESC
 				LIMIT $2
 			) recent
 			ORDER BY timestamp ASC, id ASC
-		`, sessionID, limit)
+		`, sessionID, limit, handle)
 	} else {
 		rows, err = r.pool.Query(ctx, `
 			SELECT role, message, timestamp
 			FROM chat_messages
 			WHERE session_id = $1
+			  AND ($2::text IS NULL OR LOWER(user_handle)=LOWER($2))
 			ORDER BY timestamp ASC, id ASC
-		`, sessionID)
+		`, sessionID, handle)
 	}
 	if err != nil {
 		return nil, err
@@ -65,7 +76,7 @@ func (r *ChatRepository) GetHistory(ctx context.Context, sessionID string, limit
 	return list, rows.Err()
 }
 
-func (r *ChatRepository) ClearHistory(ctx context.Context, sessionID string) error {
-	_, err := r.pool.Exec(ctx, `DELETE FROM chat_messages WHERE session_id = $1`, sessionID)
+func (r *ChatRepository) ClearHistory(ctx context.Context, sessionID string, handle *string) error {
+	_, err := r.pool.Exec(ctx, `DELETE FROM chat_messages WHERE session_id = $1 AND ($2::text IS NULL OR LOWER(user_handle)=LOWER($2))`, sessionID, handle)
 	return err
 }
