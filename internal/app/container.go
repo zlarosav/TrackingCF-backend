@@ -67,7 +67,7 @@ func NewContainer(ctx context.Context, cfg *config.Config) (*Container, error) {
 	contestSvc := service.NewContestService(contestRepo, metaRepo, cfClient, acClient, lcClient, ccClient, cfg.Location)
 	trackerSvc := service.NewTrackerService(userRepo, subRepo, contestRepo, metaRepo, statsSvc, notifSvc, cfClient, acClient, cfg.Location)
 	streakSvc := service.NewStreakService(userRepo, cfClient, cfg.Location)
-	chatSvc := service.NewChatService(chatRepo, userRepo, subRepo, accountRepo, statsSvc, geminiClient, cfg.Location, service.ChatLimits{
+	chatSvc := service.NewChatService(chatRepo, userRepo, subRepo, accountRepo, statsSvc, geminiClient, cfClient, cfg.Location, service.ChatLimits{
 		PerMinute:   cfg.ChatRateLimitPerMin,
 		DailyUser:   cfg.ChatDailyLimitUser,
 		DailyGlobal: cfg.ChatDailyLimitGlobal,

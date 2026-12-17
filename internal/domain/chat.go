@@ -9,8 +9,18 @@ type ChatMessage struct {
 }
 
 type ChatReply struct {
-	Reply       string   `json:"reply"`
-	Suggestions []string `json:"suggestions"`
+	Reply       string           `json:"reply"`
+	Suggestions []string         `json:"suggestions"`
+	Practice    *PracticeRequest `json:"practice,omitempty"`
+	Resources   []string         `json:"resources,omitempty"`
+}
+
+type PracticeRequest struct {
+	Tags  []string `json:"tags"`
+	Any   bool     `json:"anyTag"`
+	Min   int      `json:"minRating"`
+	Max   int      `json:"maxRating"`
+	Count int      `json:"count"`
 }
 
 type ChatQuota struct {

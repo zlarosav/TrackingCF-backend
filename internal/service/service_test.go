@@ -86,7 +86,7 @@ func TestCalculateStreakFromTimes_LimaTimezone(t *testing.T) {
 
 func TestChatRateLimiter(t *testing.T) {
 	loc, _ := time.LoadLocation("America/Lima")
-	svc := NewChatService(nil, nil, nil, nil, nil, nil, loc, ChatLimits{
+	svc := NewChatService(nil, nil, nil, nil, nil, nil, nil, loc, ChatLimits{
 		PerMinute:   3,
 		DailyUser:   5,
 		DailyGlobal: 6,

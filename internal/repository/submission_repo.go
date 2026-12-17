@@ -282,6 +282,27 @@ func (r *SubmissionRepository) FindLatestByUser(ctx context.Context, userID, lim
 	return list, rows.Err()
 }
 
+// PracticeHistory reads every solved Codeforces problem, without UI pagination.
+func (r *SubmissionRepository) PracticeHistory(ctx context.Context, userID int) ([]domain.Submission, error) {
+	rows, err := r.pool.Query(ctx, `SELECT contest_id, problem_index, rating, tags, submission_time
+		FROM submissions WHERE user_id=$1 AND platform='CODEFORCES'`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var history []domain.Submission
+	for rows.Next() {
+		var s domain.Submission
+		var tags []byte
+		if err := rows.Scan(&s.ContestID, &s.ProblemIndex, &s.Rating, &tags, &s.SubmissionTime); err != nil {
+			return nil, err
+		}
+		s.Tags = parseTagsJSON(tags)
+		history = append(history, s)
+	}
+	return history, rows.Err()
+}
+
 func (r *SubmissionRepository) GetLastSubmissionTimeByPlatform(ctx context.Context, userID int, platform string) (*time.Time, error) {
 	var ts *time.Time
 	err := r.pool.QueryRow(ctx, `

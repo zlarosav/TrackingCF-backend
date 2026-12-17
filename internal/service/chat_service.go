@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/zlarosav/trackingcf-backend/internal/domain"
+	"github.com/zlarosav/trackingcf-backend/internal/external/codeforces"
 	"github.com/zlarosav/trackingcf-backend/internal/external/gemini"
 	"github.com/zlarosav/trackingcf-backend/internal/repository"
 )
@@ -21,11 +22,6 @@ const (
 	chatMaxMessageRunes = 400
 	chatHistoryWindow   = 8
 )
-
-var coreCPTags = []string{
-	"dp", "graphs", "trees", "binary search", "two pointers",
-	"number theory", "data structures", "greedy", "math", "strings",
-}
 
 type cachedContext struct {
 	text      string
@@ -39,6 +35,7 @@ type ChatLimits struct {
 }
 
 type ChatService struct {
+	catalog     problemCatalog
 	chatRepo    *repository.ChatRepository
 	userRepo    *repository.UserRepository
 	subRepo     *repository.SubmissionRepository
@@ -65,6 +62,7 @@ func NewChatService(
 	accountRepo *repository.AccountRepository,
 	statsSvc *StatsService,
 	geminiCli *gemini.Client,
+	cfClient *codeforces.Client,
 	loc *time.Location,
 	limits ChatLimits,
 ) *ChatService {
@@ -81,6 +79,7 @@ func NewChatService(
 		limits.DailyGlobal = 300
 	}
 	return &ChatService{
+		catalog:      problemCatalog{fetch: cfClient.Problemset},
 		chatRepo:     chatRepo,
 		userRepo:     userRepo,
 		subRepo:      subRepo,
@@ -214,6 +213,29 @@ func summarizeRatingHistory(raw json.RawMessage) string {
 	return b.String()
 }
 
+func formatTagContext(stats *domain.DetailedStats, rating int) string {
+	if stats == nil || len(stats.TopTags) == 0 {
+		return "Sin datos de etiquetas para evaluar la frecuencia de práctica.\n"
+	}
+	tags := make([]string, 0, len(stats.TopTags))
+	counts := make(map[string]int, len(stats.TopTags))
+	for _, t := range stats.TopTags {
+		tags = append(tags, fmt.Sprintf("%s(%d)", t.Tag, t.Count))
+		counts[strings.ToLower(t.Tag)] = t.Count
+	}
+	result := "Problemas resueltos por etiqueta: " + strings.Join(tags, ", ") + "\n"
+	var infrequent []string
+	for _, tag := range fundamentals(rating) {
+		if counts[tag] <= 2 {
+			infrequent = append(infrequent, fmt.Sprintf("%s(%d)", tag, counts[tag]))
+		}
+	}
+	if len(infrequent) > 0 {
+		result += "Tags clave poco practicados: " + strings.Join(infrequent, ", ") + "\n"
+	}
+	return result
+}
+
 func (s *ChatService) getCompactProfileContext(ctx context.Context, handle string) string {
 	cacheKey := strings.ToLower(strings.TrimSpace(handle))
 	now := time.Now()
@@ -267,8 +289,6 @@ func (s *ChatService) getCompactProfileContext(ctx context.Context, handle strin
 	}
 
 	var score, totalSubs, noRating, r800_900, r1000, r1100, r1200Plus int
-	topTags := make([]string, 0, 8)
-	tagCounts := make(map[string]int)
 	monthlyLines := make([]string, 0, 6)
 
 	if detailed != nil {
@@ -281,12 +301,6 @@ func (s *ChatService) getCompactProfileContext(ctx context.Context, handle strin
 			r1100 = detailed.GeneralStats.Count1100
 			r1200Plus = detailed.GeneralStats.Count1200Plus
 		}
-		for i, t := range detailed.TopTags {
-			tagCounts[strings.ToLower(t.Tag)] = t.Count
-			if i < 8 {
-				topTags = append(topTags, fmt.Sprintf("%s(%d)", t.Tag, t.Count))
-			}
-		}
 		tp := detailed.TemporalProgress
 		start := len(tp) - 6
 		if start < 0 {
@@ -294,13 +308,6 @@ func (s *ChatService) getCompactProfileContext(ctx context.Context, handle strin
 		}
 		for _, m := range tp[start:] {
 			monthlyLines = append(monthlyLines, fmt.Sprintf("%s:%d", m.Month, m.Count))
-		}
-	}
-
-	weakCoreTags := make([]string, 0, 5)
-	for _, ct := range coreCPTags {
-		if tagCounts[ct] <= 2 {
-			weakCoreTags = append(weakCoreTags, fmt.Sprintf("%s(%d)", ct, tagCounts[ct]))
 		}
 	}
 
@@ -312,11 +319,7 @@ func (s *ChatService) getCompactProfileContext(ctx context.Context, handle strin
 		}
 		tagPreview := ""
 		if len(sub.Tags) > 0 {
-			maxT := len(sub.Tags)
-			if maxT > 3 {
-				maxT = 3
-			}
-			tagPreview = " [" + strings.Join(sub.Tags[:maxT], ", ") + "]"
+			tagPreview = " [" + strings.Join(sub.Tags, ", ") + "]"
 		}
 		fmt.Fprintf(&latestLines, "- %s (%s%s, %s)\n", sub.ProblemName, rLabel, tagPreview, sub.SubmissionTime.In(s.loc).Format("2006-01-02"))
 	}
@@ -393,8 +396,16 @@ func (s *ChatService) getCompactProfileContext(ctx context.Context, handle strin
 		sum7, sum30, strings.Join(monthlyLines, ", "))
 	fmt.Fprintf(&built, "Distribución: SinRating=%d, 800-900=%d, 1000=%d, 1100=%d, 1200+=%d\n",
 		noRating, r800_900, r1000, r1100, r1200Plus)
-	fmt.Fprintf(&built, "Tags fuertes: %s\n", strings.Join(topTags, ", "))
-	fmt.Fprintf(&built, "Tags clave poco practicados: %s\n", strings.Join(weakCoreTags, ", "))
+	rating := 0
+	if user.Rating != nil {
+		rating = *user.Rating
+	}
+	built.WriteString(formatTagContext(detailed, rating))
+	if s.subRepo != nil {
+		if subs, err := s.subRepo.PracticeHistory(ctx, user.ID); err == nil {
+			built.WriteString(practiceContext(subs, rating, now))
+		}
+	}
 	if profileExtras.Len() > 0 {
 		built.WriteString(profileExtras.String())
 	}
@@ -459,12 +470,17 @@ PLATAFORMA TrackingCF:
 %s
 
 REGLAS DE RESPUESTA:
-1. Usa DATOS REALES del perfil (problemas recientes, tags débiles, evolución de contests, racha, posición en el ranking). Nunca inventes métricas.
+1. Usa DATOS REALES del perfil. Nunca inventes métricas. Los conteos por etiqueta indican frecuencia de práctica. No deduzcas dominio ni debilidad solo por la frecuencia. Un problema puede tener varias etiquetas.
 2. Sé conciso, accionable y entretenido (máximo ~220 palabras salvo que pidan un plan detallado). Usa Markdown claro (listas cortas, negritas).
-3. Si piden un "consejo millonario", da un consejo de alto impacto basado específicamente en su cuello de botella real (rating, tags débiles o ritmo de práctica).
+3. Si piden un "consejo millonario", da un consejo de alto impacto basado en su evolución de rating, temas poco practicados o ritmo de práctica.
 4. Devuelve SIEMPRE JSON válido con:
    - "reply": tu respuesta en español (Markdown limpio, sin saludos repetitivos).
-   - "suggestions": exactamente 3 opciones cortas (máx. 55 caracteres c/u) para que el usuario te responda en 1 clic y siga la charla de forma fluida.`, perspectiveRule, profileCtx)
+   - "suggestions": exactamente 3 opciones cortas (máx. 55 caracteres c/u) para continuar la conversación.
+   - "practice" solo para recomendar ejercicios concretos (también «quiero practicar DP», «dame otro»). Nunca inventes ni escribas nombres, enlaces o tarjetas de problemas. El servidor los agrega. En reply da solo orientación útil sin prometer resultados. Usa tags oficiales en inglés (grafos=graphs, árboles=trees, programación dinámica=dp) o [] si no especifica tema. anyTag solo para alternativas explícitas. Para rating exacto fija minRating=maxRating. Usa 0 para límites no pedidos. count por defecto 1. Hereda filtros anteriores en continuaciones, no las etiquetas incidentales de la tarjeta.
+   - "resources": lista opcional de IDs del catálogo según el tema y formato pedidos. No inventes URLs. Puedes reutilizar enlaces HTTPS del usuario en Markdown.
+5. Para debilidades cita cifras y distingue exposición histórica, dificultad y práctica reciente. Prioriza fundamentos de su nivel. Solo hay aceptados, no infieras tasas de fallo. No declares debilidad por un tema avanzado sin práctica.
+6. Usa tablas, encabezados y bloques de código con lenguaje cuando ayuden. Catálogo de recursos disponible:
+%s`, perspectiveRule, profileCtx, resourceMenu())
 }
 
 func (s *ChatService) ProcessMessage(ctx context.Context, accountID int, sessionID, handle, userMessage string) (domain.ChatReply, domain.ChatQuota, error) {
@@ -500,6 +516,10 @@ func (s *ChatService) ProcessMessage(ctx context.Context, accountID int, session
 		}
 	}
 
+	aiReply.Reply = formatResources(aiReply, history)
+	if aiReply.Practice != nil {
+		aiReply.Reply = strings.TrimSpace(aiReply.Reply + "\n\n" + s.recommend(ctx, handle, history, *aiReply.Practice))
+	}
 	if err := s.chatRepo.InsertMessage(ctx, sessionID, handle, "model", aiReply.Reply); err != nil {
 		return domain.ChatReply{}, quota, err
 	}

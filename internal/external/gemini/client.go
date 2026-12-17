@@ -16,7 +16,7 @@ import (
 const (
 	DefaultPrimaryModel  = "gemini-3.5-flash-lite"
 	DefaultFallbackModel = "gemini-3.1-flash-lite"
-	maxOutputTokens      = 900
+	maxOutputTokens      = 2048
 )
 
 type Client struct {
@@ -72,6 +72,18 @@ func chatResponseSchema() *genai.Schema {
 	return &genai.Schema{
 		Type: genai.TypeObject,
 		Properties: map[string]*genai.Schema{
+			"practice": {
+				Type: genai.TypeObject, Description: "Solo si pide ejercicios concretos. Hereda filtros en continuaciones. Cero indica límite no solicitado.",
+				Properties: map[string]*genai.Schema{
+					"tags":      {Type: genai.TypeArray, Items: &genai.Schema{Type: genai.TypeString}},
+					"anyTag":    {Type: genai.TypeBoolean},
+					"minRating": {Type: genai.TypeInteger},
+					"maxRating": {Type: genai.TypeInteger},
+					"count":     {Type: genai.TypeInteger},
+				},
+				Required: []string{"tags", "anyTag", "minRating", "maxRating", "count"},
+			},
+			"resources": {Type: genai.TypeArray, Description: "Identificadores del catálogo educativo", Items: &genai.Schema{Type: genai.TypeString}},
 			"reply": {
 				Type:        genai.TypeString,
 				Description: "Respuesta en español usando Markdown limpio y conciso.",
@@ -160,7 +172,7 @@ func parseStructuredChatResponse(raw string) domain.ChatReply {
 	}
 
 	var parsed domain.ChatReply
-	if err := json.Unmarshal([]byte(cleaned), &parsed); err == nil && strings.TrimSpace(parsed.Reply) != "" {
+	if err := json.Unmarshal([]byte(cleaned), &parsed); err == nil && (strings.TrimSpace(parsed.Reply) != "" || parsed.Practice != nil || len(parsed.Resources) > 0) {
 		valid := make([]string, 0, 3)
 		for _, s := range parsed.Suggestions {
 			s = strings.TrimSpace(s)
@@ -173,6 +185,9 @@ func parseStructuredChatResponse(raw string) domain.ChatReply {
 		return parsed
 	}
 
+	if strings.HasPrefix(cleaned, "{") {
+		return domain.ChatReply{Reply: "No pude interpretar la respuesta. ¿Puedes reformular tu pregunta?"}
+	}
 	return domain.ChatReply{
 		Reply:       strings.TrimSpace(raw),
 		Suggestions: []string{},

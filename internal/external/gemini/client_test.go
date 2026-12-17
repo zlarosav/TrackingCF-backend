@@ -3,6 +3,10 @@ package gemini
 import "testing"
 
 func TestParseStructuredChatResponse(t *testing.T) {
+	request := parseStructuredChatResponse(`{"practice":{"tags":["dp"],"minRating":1400,"maxRating":1400,"count":3},"resources":["video-dp"]}`)
+	if request.Practice == nil || request.Practice.Count != 3 || request.Practice.Tags[0] != "dp" || request.Resources[0] != "video-dp" {
+		t.Fatal(request)
+	}
 	raw := `{"reply": "Buen avance en **DP**.", "suggestions": ["Plan de 7 días", "Problemas de rating 1300", "Comparar racha", "Extra ignored"]}`
 	got := parseStructuredChatResponse(raw)
 	if got.Reply != "Buen avance en **DP**." {

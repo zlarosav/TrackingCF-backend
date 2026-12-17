@@ -295,6 +295,24 @@ func (c *Client) GetUsersInfoBatch(ctx context.Context, handles []string) map[st
 	return result
 }
 
+// Problemset returns the public main catalog, independent of the tracked user.
+func (c *Client) Problemset(ctx context.Context) ([]CFProblem, error) {
+	raw, err := c.call(ctx, "problemset.problems", nil, true)
+	if err != nil {
+		return nil, err
+	}
+	var data struct {
+		Problems []CFProblem `json:"problems"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, err
+	}
+	if len(data.Problems) == 0 {
+		return nil, errors.New("empty Codeforces catalog")
+	}
+	return data.Problems, nil
+}
+
 func (c *Client) GetUserSubmissions(ctx context.Context, handle string, count int) ([]CFSubmission, error) {
 	if count <= 0 {
 		count = 500

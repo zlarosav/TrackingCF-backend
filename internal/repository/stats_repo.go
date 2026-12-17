@@ -131,7 +131,7 @@ func (r *StatsRepository) GetUserDetailedStats(ctx context.Context, userID int, 
 		return nil, err
 	}
 
-	// 3. Top 10 tags
+	// 3. All tags, ordered by frequency
 	tagRows, err := r.pool.Query(ctx, `SELECT tags FROM submissions WHERE user_id = $1`, userID)
 	if err != nil {
 		return nil, err
@@ -161,20 +161,6 @@ func (r *StatsRepository) GetUserDetailedStats(ctx context.Context, userID int, 
 		return nil, err
 	}
 
-	topTags := make([]domain.TopTagItem, 0, len(tagCounts))
-	for tag, count := range tagCounts {
-		topTags = append(topTags, domain.TopTagItem{Tag: tag, Count: count})
-	}
-	sort.Slice(topTags, func(i, j int) bool {
-		if topTags[i].Count == topTags[j].Count {
-			return topTags[i].Tag < topTags[j].Tag
-		}
-		return topTags[i].Count > topTags[j].Count
-	})
-	if len(topTags) > 10 {
-		topTags = topTags[:10]
-	}
-
 	// 4. General stats
 	var general *domain.UserStats
 	var gs domain.UserStats
@@ -197,8 +183,22 @@ func (r *StatsRepository) GetUserDetailedStats(ctx context.Context, userID int, 
 		GeneralStats:       general,
 		RatingDistribution: ratingDist,
 		TemporalProgress:   temporalProgress,
-		TopTags:            topTags,
+		TopTags:            sortedTags(tagCounts),
 	}, nil
+}
+
+func sortedTags(counts map[string]int) []domain.TopTagItem {
+	tags := make([]domain.TopTagItem, 0, len(counts))
+	for tag, count := range counts {
+		tags = append(tags, domain.TopTagItem{Tag: tag, Count: count})
+	}
+	sort.Slice(tags, func(i, j int) bool {
+		if tags[i].Count == tags[j].Count {
+			return tags[i].Tag < tags[j].Tag
+		}
+		return tags[i].Count > tags[j].Count
+	})
+	return tags
 }
 
 func (r *StatsRepository) GetActivityHeatmap(ctx context.Context, userID int, days int, tz string) ([]domain.DailyCount, error) {
