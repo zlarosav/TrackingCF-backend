@@ -231,17 +231,37 @@ func (s *ChatService) recommend(ctx context.Context, handle string, history []do
 		rating = *user.Rating
 	}
 	cards := selectProblems(catalog, subs, history, req, rating, time.Now())
+	return formatProblems(user.Handle, cards, req.Count)
+}
+
+func formatProblems(handle string, cards []problemCard, count int) string {
 	if len(cards) == 0 {
 		return "No encontré problemas pendientes con esos filtros. ¿Quieres ampliar el rango de rating o cambiar las etiquetas?"
 	}
 	var b strings.Builder
-	b.WriteString("**Problemas pendientes según la última sincronización de TrackingCF**")
+	if len(cards) == 1 {
+		fmt.Fprintf(&b, "Para **%s**, recomiendo este problema.", handle)
+	} else {
+		fmt.Fprintf(&b, "Para **%s**, recomiendo estos %d problemas.", handle, len(cards))
+	}
 	for _, card := range cards {
 		data, _ := json.Marshal(card)
 		b.WriteString("\n\n" + cardMarker + string(data) + "\n```")
 	}
-	if len(cards) < req.Count {
-		b.WriteString("\n\nSolo encontré estos con tus filtros. ¿Ampliamos el rango de rating?")
+	if len(cards) < count {
+		b.WriteString("\n\n¿Ampliamos los filtros para encontrar más?")
 	}
 	return b.String()
+}
+
+// Keep generated prose and suggestions from disclosing the selection criteria.
+func practiceReply(reply domain.ChatReply, result string) domain.ChatReply {
+	reply.Reply = result
+	reply.Suggestions = []string{"Dame otro problema", "Cambiemos los filtros", "Recomiéndame recursos para practicar"}
+	if reply.Practice.IncludeResources {
+		reply.Reply = appendLearningResources(result, reply.Resources)
+	} else {
+		reply.Resources = nil
+	}
+	return reply
 }

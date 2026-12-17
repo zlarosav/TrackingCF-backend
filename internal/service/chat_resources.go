@@ -53,7 +53,15 @@ func formatResources(reply domain.ChatReply, history []domain.ChatMessage) strin
 		}
 		return ""
 	})
-	for _, id := range reply.Resources {
+	body = appendLearningResources(body, reply.Resources)
+	if body == "" && reply.Practice == nil {
+		return "No encontré un recurso verificado para esa petición. ¿Qué tema quieres practicar?"
+	}
+	return body
+}
+
+func appendLearningResources(body string, ids []string) string {
+	for _, id := range ids {
 		for _, r := range learningResources {
 			if id != r.id || strings.Contains(body, r.url) {
 				continue
@@ -64,9 +72,6 @@ func formatResources(reply domain.ChatReply, history []domain.ChatMessage) strin
 			}
 			body += fmt.Sprintf("\n\n%s[%s](%s)", prefix, r.title, r.url)
 		}
-	}
-	if strings.TrimSpace(body) == "" && reply.Practice == nil {
-		return "No encontré un recurso verificado para esa petición. ¿Qué tema quieres practicar?"
 	}
 	return strings.TrimSpace(body)
 }

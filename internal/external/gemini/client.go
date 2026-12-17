@@ -75,13 +75,14 @@ func chatResponseSchema() *genai.Schema {
 			"practice": {
 				Type: genai.TypeObject, Description: "Solo si pide ejercicios concretos. Hereda filtros en continuaciones. Cero indica límite no solicitado.",
 				Properties: map[string]*genai.Schema{
-					"tags":      {Type: genai.TypeArray, Items: &genai.Schema{Type: genai.TypeString}},
-					"anyTag":    {Type: genai.TypeBoolean},
-					"minRating": {Type: genai.TypeInteger},
-					"maxRating": {Type: genai.TypeInteger},
-					"count":     {Type: genai.TypeInteger},
+					"tags":             {Type: genai.TypeArray, Items: &genai.Schema{Type: genai.TypeString}},
+					"anyTag":           {Type: genai.TypeBoolean},
+					"minRating":        {Type: genai.TypeInteger},
+					"maxRating":        {Type: genai.TypeInteger},
+					"count":            {Type: genai.TypeInteger},
+					"includeResources": {Type: genai.TypeBoolean, Description: "Solo true si el último mensaje pide explícitamente material educativo además del ejercicio."},
 				},
-				Required: []string{"tags", "anyTag", "minRating", "maxRating", "count"},
+				Required: []string{"tags", "anyTag", "minRating", "maxRating", "count", "includeResources"},
 			},
 			"resources": {Type: genai.TypeArray, Description: "Identificadores del catálogo educativo", Items: &genai.Schema{Type: genai.TypeString}},
 			"reply": {

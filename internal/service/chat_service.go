@@ -477,6 +477,7 @@ REGLAS DE RESPUESTA:
    - "reply": tu respuesta en español (Markdown limpio, sin saludos repetitivos).
    - "suggestions": exactamente 3 opciones cortas (máx. 55 caracteres c/u) para continuar la conversación.
    - "practice" solo para recomendar ejercicios concretos (también «quiero practicar DP», «dame otro»). Nunca inventes ni escribas nombres, enlaces o tarjetas de problemas. El servidor los agrega. En reply da solo orientación útil sin prometer resultados. Usa tags oficiales en inglés (grafos=graphs, árboles=trees, programación dinámica=dp) o [] si no especifica tema. anyTag solo para alternativas explícitas. Para rating exacto fija minRating=maxRating. Usa 0 para límites no pedidos. count por defecto 1. Hereda filtros anteriores en continuaciones, no las etiquetas incidentales de la tarjeta.
+   - En recomendaciones evita pistas, estrategias, etiquetas y dificultad en reply y suggestions. El servidor prepara la introducción y las tarjetas. Usa includeResources=false y resources=[] salvo que el mensaje actual también pida material educativo de forma explícita. No heredes esa solicitud al pedir otro problema.
    - "resources": lista opcional de IDs del catálogo según el tema y formato pedidos. No inventes URLs. Puedes reutilizar enlaces HTTPS del usuario en Markdown.
 5. Para debilidades cita cifras y distingue exposición histórica, dificultad y práctica reciente. Prioriza fundamentos de su nivel. Solo hay aceptados, no infieras tasas de fallo. No declares debilidad por un tema avanzado sin práctica.
 6. Usa tablas, encabezados y bloques de código con lenguaje cuando ayuden. Catálogo de recursos disponible:
@@ -516,9 +517,11 @@ func (s *ChatService) ProcessMessage(ctx context.Context, accountID int, session
 		}
 	}
 
-	aiReply.Reply = formatResources(aiReply, history)
 	if aiReply.Practice != nil {
-		aiReply.Reply = strings.TrimSpace(aiReply.Reply + "\n\n" + s.recommend(ctx, handle, history, *aiReply.Practice))
+		result := s.recommend(ctx, handle, history, *aiReply.Practice)
+		aiReply = practiceReply(aiReply, result)
+	} else {
+		aiReply.Reply = formatResources(aiReply, history)
 	}
 	if err := s.chatRepo.InsertMessage(ctx, sessionID, handle, "model", aiReply.Reply); err != nil {
 		return domain.ChatReply{}, quota, err

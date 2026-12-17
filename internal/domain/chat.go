@@ -16,11 +16,12 @@ type ChatReply struct {
 }
 
 type PracticeRequest struct {
-	Tags  []string `json:"tags"`
-	Any   bool     `json:"anyTag"`
-	Min   int      `json:"minRating"`
-	Max   int      `json:"maxRating"`
-	Count int      `json:"count"`
+	IncludeResources bool     `json:"includeResources"`
+	Tags             []string `json:"tags"`
+	Any              bool     `json:"anyTag"`
+	Min              int      `json:"minRating"`
+	Max              int      `json:"maxRating"`
+	Count            int      `json:"count"`
 }
 
 type ChatQuota struct {

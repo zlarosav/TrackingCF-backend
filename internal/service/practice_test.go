@@ -15,6 +15,39 @@ import (
 	cf "github.com/zlarosav/trackingcf-backend/internal/external/codeforces"
 )
 
+func TestSpoilerFreeRecommendations(t *testing.T) {
+	cards := []problemCard{
+		{ID: "2227/D", Name: "Palindromex", Rating: 1200, Tags: []string{"binary search"}, URL: "https://codeforces.com/problemset/problem/2227/D"},
+		{ID: "123/A", Name: "Test", Rating: 1400, Tags: []string{"trees"}, URL: "https://codeforces.com/problemset/problem/123/A"},
+	}
+	for _, n := range []int{1, 2} {
+		result := formatProblems("zlarosav", cards[:n], n)
+		input := domain.ChatReply{
+			Practice:  &domain.PracticeRequest{Count: n},
+			Reply:     "Prueba binary search, es de 1200. Consulta USACO Guide.",
+			Resources: []string{"usaco", "cp"}, Suggestions: []string{"¿Cómo usar binary search?"},
+		}
+		got := practiceReply(input, result)
+		intro, _, _ := strings.Cut(got.Reply, cardMarker)
+		if !strings.Contains(intro, "zlarosav") || strings.Count(got.Reply, cardMarker) != n || len(got.Suggestions) != 3 {
+			t.Fatal(got)
+		}
+		for _, hint := range []string{"1200", "binary search", "sincronización", "USACO", "CP-Algorithms"} {
+			if strings.Contains(intro+strings.Join(got.Suggestions, " "), hint) {
+				t.Fatal(hint, got)
+			}
+		}
+		if got.Reply != result || len(got.Resources) != 0 {
+			t.Fatal("unexpected resources", got)
+		}
+		input.Practice.IncludeResources = true
+		withResources := practiceReply(input, result)
+		if !strings.Contains(withResources.Reply, "https://usaco.guide/") || !strings.Contains(withResources.Reply, "https://cp-algorithms.com/") {
+			t.Fatal(withResources)
+		}
+	}
+}
+
 func TestPracticeFilters(t *testing.T) {
 	now := time.Now()
 	var catalog []cf.CFProblem
